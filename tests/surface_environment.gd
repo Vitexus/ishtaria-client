@@ -198,6 +198,55 @@ func _object_fixture(surface: Node3D, biome: int = 5) -> Dictionary:
 		data.objects.append({"id":"%s:fixture:%d" % [data.seed,index],"model":selected.id,"position":[point.x*1000.0,point.y*1000.0,point.z*1000.0],"scale_m":selected.scale_m,"yaw":0.4,"collision_radius_m":0.5,"biome":biome})
 	return data
 
+## The browser build downloads models by need: an answer waits for the packs of its models, is applied when they are mounted,
+## and leaves out a model whose pack failed for good.
+func _test_art_gating(surface: Node3D) -> void:
+	var entry: Dictionary = {}
+	for candidate: Dictionary in surface.catalog:
+		if candidate.id == "zeroad.palm_date_a":
+			entry = candidate
+	_check(not entry.is_empty(), "The 0 A.D. date palm is in the catalogue")
+	if entry.is_empty():
+		return
+	var packs: Node = preload("res://scripts/asset_packs.gd").new()
+	root.add_child(packs)
+	packs._load_manifest(JSON.stringify({"version": 2, "packs": {"flora_palm_date_a": {"file": "packs/flora_palm_date_a.pck", "bytes": 1000, "sha256": "ab".repeat(32), "models": [entry.scene]}}}))
+	packs._packs.flora_palm_date_a.state = "loading"	# as if it were being downloaded: nothing is fetched here
+	surface.packs = packs
+	packs.mounted.connect(surface._on_art_changed)
+	packs.failed.connect(surface._on_art_changed)
+	var direction := Vector3.FORWARD
+	var point: Vector3 = direction * (surface.RADIUS + surface.elevation(direction))
+	var biome: int = surface.BIOMES.find(entry.biomes[0]) if not entry.biomes.is_empty() else 5
+	var data := {"version": 1, "heightmap_sha256": surface.environment.heightmap_sha256, "seed": surface.environment.seed, "objects": [
+		{"id": "%s:art:1" % surface.environment.seed, "model": entry.id, "position": [point.x * 1000.0, point.y * 1000.0, point.z * 1000.0], "scale_m": entry.scale_m, "yaw": 0.4, "collision_radius_m": 0.5, "biome": biome}]}
+	var before: int = surface.placements.size()
+	_check(surface.apply_objects(data) and surface._pending_objects != null and surface.placements.size() == before, "An answer whose model is not downloaded waits and changes nothing")
+	_check(surface.art_fraction() == 0.0, "Nothing of the waiting models has arrived")
+	packs._packs.flora_palm_date_a.state = "mounted"
+	packs.mounted.emit("flora_palm_date_a")
+	await process_frame
+	await process_frame
+	_check(surface._pending_objects == null and surface.placements.size() == 1, "The waiting answer is applied when the pack is mounted")
+	packs._packs.flora_palm_date_a.state = "loading"
+	_check(surface.apply_objects(data) and surface._pending_objects != null, "A newer answer waits again")
+	packs._packs.flora_palm_date_a.state = "failed"
+	packs.failed.emit("flora_palm_date_a")
+	await process_frame
+	await process_frame
+	_check(surface._pending_objects == null and surface.placements.is_empty(), "A model whose pack failed for good is left out, the rest is drawn")
+	# A scene that waits too long is drawn without the missing model and drawn again when it arrives.
+	packs._packs.flora_palm_date_a.state = "loading"
+	_check(surface.apply_objects(data) and surface._pending_objects != null, "Another answer waits")
+	surface._gate_expired(data)
+	_check(surface._pending_objects == null and surface.objects_loaded and surface.placements.is_empty() and surface._deferred_objects != null, "After the limit the scene is drawn without the missing model")
+	packs._packs.flora_palm_date_a.state = "mounted"
+	surface._deferred_queued = true
+	surface._redraw_deferred()
+	_check(surface.placements.size() == 1 and surface._deferred_objects == null, "The model is drawn when it has arrived")
+	surface.packs = null
+	packs.queue_free()
+
 func _run() -> void:
 	var world := Node3D.new()
 	root.add_child(world)
@@ -247,6 +296,8 @@ func _run() -> void:
 	surface.show_region(Vector3.FORWARD)
 	_check(original == surface.placements, "Region refresh retains visible obstacles until their replacement arrives")
 	_check(surface.apply_objects(objects) and original == surface.placements, "Repeated server data preserves model, identity, position, scale and rotation")
+	await _test_art_gating(surface)
+	_check(surface.apply_objects(objects) and original == surface.placements, "Scenery is back after the pack test")
 	var invalid_objects := objects.duplicate(true)
 	invalid_objects.seed = "wrong"
 	_check(not surface.apply_objects(invalid_objects) and surface.placements == original, "Foreign object identity cannot replace the current scene")

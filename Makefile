@@ -15,7 +15,7 @@ ifneq ($(strip $(SERVER_URL)),)
 export ISHTARIA_SERVER_URL := $(SERVER_URL)
 endif
 
-.PHONY: run editor test-face test-connection test-history test-gathering test-fauna test-portals test-menu test-achievements test-panels test-walk test-social test-trading test-placed test-pending test-magic test-minimap test-story test-cuneiform test-life-ordinal test-tablet test-about test-quest-indicator test-disk-cover test-story-live test-world-view test-characters test-environment test-day-night test-sky-ships test-loading-bar test-asset-packs test-controls test-photo test-uruk-aerial test-uruk-look build build-arm64 build-windows build-macos build-web serve-web build-all help
+.PHONY: run editor test-face test-connection test-history test-gathering test-fauna test-portals test-menu test-achievements test-panels test-walk test-social test-trading test-placed test-pending test-magic test-minimap test-story test-cuneiform test-life-ordinal test-tablet test-about test-quest-indicator test-disk-cover test-story-live test-world-view test-characters test-credentials test-environment test-day-night test-sky-ships test-loading-bar test-asset-packs test-controls test-photo test-uruk-aerial test-uruk-look build build-arm64 build-windows build-macos build-web serve-web build-all help
 
 run:
 	"$(GODOT)" --path "$(CURDIR)" $(GODOT_ARGS)
@@ -28,6 +28,9 @@ test-connection:
 
 test-history:
 	"$(GODOT)" --headless --path "$(CURDIR)" --max-fps 60 --script res://tests/server_history.gd
+
+test-credentials:
+	"$(GODOT)" --headless --path "$(CURDIR)" --script res://tests/credential_store.gd
 
 test-characters:
 	"$(GODOT)" --headless --path "$(CURDIR)" --max-fps 60 --script res://tests/character_creation.gd
@@ -169,7 +172,7 @@ build-macos:
 	@rm -f "$(CURDIR)/release_server.txt"
 
 ## The browser build (HTML5 / WebAssembly, no threads) into build/web/. Needs the Godot web export template web_nothreads_release.zip in
-## ~/.local/share/godot/export_templates/4.5.stable/ (the Debian templates package has only the Linux ones).
+## ~/.local/share/godot/export_templates/4.8.stable/ (the Debian templates package has only the Linux and web ones).
 build-web:
 	mkdir -p "$(CURDIR)/build/web"
 	"$(GODOT)" --headless --path "$(CURDIR)" --export-release Web "$(CURDIR)/build/web/index.html"
@@ -187,7 +190,7 @@ help:
 		'make editor Open the project in Godot' \
 		'make build-web  Export the browser build to build/web (needs the web export template)' \
 		'make test-connection  Test controls against the local server' \
-		'make test-characters  Test character assets and first-run setup' \
+		'make test-characters test-credentials  Test character assets and first-run setup' \
 		'make test-environment  Test terrain mapping and scenery placement' \
 		'make test-day-night  Test solar clock, seasons and lighting' \
 		'make test-controls  Test keyboard remapping and mouse camera' \

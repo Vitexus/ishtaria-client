@@ -50,6 +50,10 @@ static func parse_version(text: String) -> Array[int]:
 static func compare_versions(a_str: String, b_str: String) -> int:
 	return preload("res://scripts/server_history.gd").compare_versions(a_str, b_str)
 
+## The version of this client (`config/version` of the project, kept equal to the package version).
+static func client_version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", "0.0.0"))
+
 static func is_server_version_compatible(server_ver: String, min_ver: String = MIN_SERVER_VERSION) -> bool:
 	return preload("res://scripts/server_history.gd").is_server_version_compatible(server_ver, min_ver)
 
@@ -79,8 +83,6 @@ var _history_list: ItemList
 var _history_test_button: Button
 var _history_forget_button: Button
 var _packs: Node
-## A connection was asked for while the art was still downloading: its `save_address` flag, or null when none waits.
-var _connect_waiting: Variant = null
 var _status_key := "Disconnected"
 var _status_args: Array = []
 var _status_reason_key := ""
@@ -232,14 +234,16 @@ func _ready() -> void:
 	GroundLayers.load_textures(_terrain_material)
 	GroundLayers.apply(_terrain_material, GroundLayers.table_for("", null))
 	_terrain_material.set_shader_parameter("tex_rock_normal", load("res://assets/terrain/gray_rocks/gray_rocks_nor_gl_1k.jpg"))
-	# The browser build downloads the 0 A.D. art after the first screen (asset_packs.gd); until then the planet has no Persia blend.
+	# 0 A.D. Persia albedos (CC BY-SA) blended into dry sand/soil and rock — see assets/zeroad/terrain/ (in the base package).
+	_terrain_material.set_shader_parameter("tex_sand_persia", load("res://assets/zeroad/terrain/desert_dirt_persia_1.png"))
+	_terrain_material.set_shader_parameter("tex_soil_persia", load("res://assets/zeroad/terrain/persia_dirt_plants_01.png"))
+	_terrain_material.set_shader_parameter("tex_rock_persia", load("res://assets/zeroad/terrain/desert_cliff_persia_1.png"))
 	_terrain_material.set_shader_parameter("persia_blend", 0.35)
-	_terrain_material.set_shader_parameter("use_persia_textures", false)
+	_terrain_material.set_shader_parameter("use_persia_textures", true)
+	# The browser build downloads 0 A.D. models by need (asset_packs.gd); desktop builds have them all and the node stays idle.
 	_packs = preload("res://scripts/asset_packs.gd").new()
 	_packs.name = "AssetPacks"
 	add_child(_packs)
-	_packs.progress.connect(_on_packs_progress)
-	_packs.finished.connect(_on_packs_finished)
 	_terrain_material.set_shader_parameter("use_textures", true)
 	add_child(planet)
 	var ocean := MeshInstance3D.new()
@@ -259,6 +263,7 @@ func _ready() -> void:
 	_environment = preload("res://scripts/surface_environment.gd").new()
 	_environment.async_detail = true
 	_environment.land_material = _terrain_material
+	_environment.packs = _packs
 	_environment.water_material = _water_material
 	add_child(_environment)
 	_environment.objects_failed.connect(_on_player_failed)
@@ -595,7 +600,7 @@ func _ready() -> void:
 	add_child(_survival)
 	add_child(_crafting)
 	_creator = preload("res://scripts/character_creator.gd").new()
-	_creator.submitted.connect(_session.submit)
+	_creator.submitted.connect(_on_credentials_submitted)
 	_creator.language_selected.connect(_on_language_selected)
 	_creator.selection_changed.connect(func() -> void: _audio.play("click"))
 	_creator.dismissed.connect(_disconnect_server)
@@ -917,6 +922,26 @@ func _go_to_main_menu() -> void:
 	UiKit.open_animated(_connection_card)
 	_history.probe_all()
 
+const CREDENTIALS := preload("res://scripts/credential_store.gd")
+## The password of the sign-in in flight, kept only until the server answers, to store it in the system keyring.
+var _pending_password := ""
+var _pending_remember := false
+
+func _on_credentials_submitted(nickname: String, password: String, character: String, create: bool) -> void:
+	_pending_password = password
+	_pending_remember = _creator.remember_check.visible and _creator.remember_check.button_pressed
+	_session.submit(nickname, password, character, create)
+
+## After a successful sign-in: keeps the password in the keyring when asked to, forgets it otherwise.
+func _remember_password(nickname: String) -> void:
+	if _pending_remember:
+		if not CREDENTIALS.store(_session.server_url, nickname, _pending_password):
+			_set_feedback("Could not save the password")
+	else:
+		CREDENTIALS.forget(_session.server_url, nickname)
+	_pending_password = ""
+	_pending_remember = false
+
 func _open_player() -> void:
 	if _connected_world.is_empty():
 		_set_feedback("Connect to a server first")
@@ -926,7 +951,8 @@ func _open_player() -> void:
 	settings.load(_settings_path)
 	var nickname: Variant = settings.get_value("player", "nickname", "")
 	var character: Variant = settings.get_value("player", "character", preload("res://scripts/character_catalog.gd").DEFAULT_CHARACTER)
-	_creator.show_setup(nickname if nickname is String else "", character if character is String else "", nickname == "")
+	var remembered := CREDENTIALS.lookup(_session.server_url, nickname) if nickname is String else ""
+	_creator.show_setup(nickname if nickname is String else "", character if character is String else "", nickname == "", remembered)
 	_startup_pending = false
 
 func _new_character() -> void:
@@ -1080,12 +1106,16 @@ func _on_player_profile(profile: Dictionary) -> void:
 	settings.set_value("player", "character", profile.character)
 	if settings.save(_settings_path) != OK:
 		_set_feedback("Could not save player preference")
+	if not _pending_password.is_empty():
+		_remember_password(profile.username)
 	_creator.set_selection(profile.character)
 	_creator.password_input.clear()
 	_creator.hide()
 	_audio.play("confirmation")
 
 func _on_player_failed(message: String) -> void:
+	_pending_password = ""
+	_pending_remember = false
 	_drinking = false
 	if _controls.active and not _game_ui_open():
 		_toast.show_toast(tr(message))
@@ -1219,32 +1249,6 @@ static func _normalize_server_url(address: String) -> String:
 func _on_server_submitted(_text: String) -> void:
 	_connect_server()
 
-## The 0 A.D. art is on its way (browser build): a waiting connection shows how far it is.
-func _on_packs_progress(fraction: float) -> void:
-	if _connect_waiting != null:
-		_set_status("Downloading game data: %d %%", [int(fraction * 100.0)])
-
-## The art is mounted: the terrain gets its Persia ground, the scenery catalogue is read and a waiting connection goes on.
-func _on_packs_finished(ok: bool) -> void:
-	if not ok:
-		if _connect_waiting != null:
-			_set_status("Game data could not be downloaded")
-		return
-	_apply_persia_textures()
-	if _environment.catalog.is_empty():
-		_environment.load_catalog("res://assets/world_objects.json")
-	if _connect_waiting != null:
-		var save_address: bool = _connect_waiting
-		_connect_waiting = null
-		_connect_server(save_address)
-
-## 0 A.D. Persia albedos (CC BY-SA) blended into dry sand/soil and rock, see assets/zeroad/terrain/.
-func _apply_persia_textures() -> void:
-	_terrain_material.set_shader_parameter("tex_sand_persia", load("res://assets/zeroad/terrain/desert_dirt_persia_1.png"))
-	_terrain_material.set_shader_parameter("tex_soil_persia", load("res://assets/zeroad/terrain/persia_dirt_plants_01.png"))
-	_terrain_material.set_shader_parameter("tex_rock_persia", load("res://assets/zeroad/terrain/desert_cliff_persia_1.png"))
-	_terrain_material.set_shader_parameter("use_persia_textures", true)
-
 func _connect_server(save_address := true) -> void:
 	if save_address:
 		_audio.play("click")
@@ -1253,16 +1257,6 @@ func _connect_server(save_address := true) -> void:
 		_set_feedback("Invalid server address")
 		return
 	_set_feedback("")
-	if not _packs.is_ready():
-		# The browser build is still downloading the 0 A.D. art: connect when it is mounted (the world needs it at once).
-		_connect_waiting = save_address
-		if _packs.has_failed():
-			_set_status("Game data could not be downloaded")
-			_packs.retry()
-		else:
-			_set_status("Downloading game data: %d %%", [int(_packs.fraction() * 100.0)])
-		return
-	_connect_waiting = null
 	_disconnect_server()
 	_server_url = url
 	_session.configure(url)
@@ -1399,7 +1393,24 @@ func _refresh_world() -> void:
 		_request_pending = false
 		_show_disconnected("request error %s", [error])
 
-func _show_disconnected(reason: String, arguments: Array = []) -> void:
+## Last diagnostic written to stdout; the reconnect timer repeats the same failure, so it is printed once
+## until something else happens (a successful connection clears it).
+var _last_disconnect_report := ""
+
+## Writes the (untranslated) reason of a failed connection to stdout so it can be copied for diagnostics.
+## `detail` is what the server sent that was rejected (e.g. the atmosphere document); it is printed as JSON.
+func _report_disconnected(reason: String, arguments: Array, detail: Variant) -> void:
+	var text := reason % arguments if not arguments.is_empty() else reason
+	var line := "[ishtaria] Server unavailable (%s) | server %s" % [text, _server_url]
+	if detail != null:
+		line += " | received: " + JSON.stringify(detail)
+	if line == _last_disconnect_report:
+		return
+	_last_disconnect_report = line
+	print(line)
+
+func _show_disconnected(reason: String, arguments: Array = [], detail: Variant = null) -> void:
+	_report_disconnected(reason, arguments, detail)
 	_status_key = "Server unavailable (%s)"
 	_status_args = []
 	_status_reason_key = reason
@@ -1434,12 +1445,18 @@ func _on_world_received(result: int, response_code: int, _headers: PackedStringA
 	if not is_server_version_compatible(server_version):
 		_show_disconnected("server version %s is incompatible (minimum %s)", [server_version, MIN_SERVER_VERSION])
 		return
+	# A server that announces a minimum client version (older servers do not) gets only clients that meet it.
+	var min_client: Variant = world.get("min_client_version")
+	if min_client is String and preload("res://scripts/server_history.gd").compare_versions(client_version(), min_client) == -1:
+		_show_disconnected("client version %s is too old (server requires %s): update the client", [client_version(), min_client])
+		return
 	if not _sky.apply_atmosphere(world.get("atmosphere", {})):
-		_show_disconnected("invalid atmosphere")
+		_show_disconnected("invalid atmosphere", [], {"atmosphere": world.get("atmosphere", {})})
 		return
 	if world.has("solar") and not _sky.apply_solar(world.solar):
-		_show_disconnected("invalid atmosphere")
+		_show_disconnected("invalid atmosphere", [], {"solar": world.solar})
 		return
+	_last_disconnect_report = ""
 	if not world.has("solar"):
 		_sky.clear_solar()
 	_system_messages.apply(world.get("messages", []))
@@ -1479,7 +1496,7 @@ func _show_loading_progress() -> void:
 		strip = float(_terrain_request.get_downloaded_bytes()) / float(_terrain_request.get_body_size())
 	var done := strip
 	done += 1.0 if not _environment.environment.is_empty() else 0.0
-	done += 1.0 if _environment.objects_loaded else 0.0
+	done += 1.0 if _environment.objects_loaded else 0.9 * _environment.art_fraction()
 	done += 1.0 if is_instance_valid(_controls.avatar) else 0.0
 	done += _environment.detail_fraction()
 	# From the moment the planet is drawn until the world is ready; when that is quick, the bar only runs through.
@@ -1976,6 +1993,11 @@ func _on_story_failed(message: String) -> void:
 
 func _on_story_markers_changed(markers: Array) -> void:
 	_story_markers = markers
+	# The browser build fetches the models of the places the quests lead to before the player gets there.
+	var destinations: Array = []
+	for marker: Dictionary in markers:
+		destinations.append(marker.position)
+	_environment.prefetch_places(destinations)
 	_refresh_minimap_entities()
 
 ## Whether the answer of `/world/settlements` is a list of settlements the map can draw.

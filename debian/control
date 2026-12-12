@@ -2,7 +2,7 @@ Source: ishtaria-client
 Section: games
 Priority: optional
 Maintainer: Vítězslav Dvořák <cybervitexus@gmail.com>
-Build-Depends: debhelper-compat (= 13), godot4 (>= 4.5), godot4-export-templates (>= 4.5)
+Build-Depends: debhelper-compat (= 13), godot4 (>= 4.8), godot4-export-templates (>= 4.8)
 Standards-Version: 4.7.0
 Homepage: https://git.vitexsoftware.com/Ishtaria/ishtaria-client
 Rules-Requires-Root: no
@@ -10,6 +10,7 @@ Rules-Requires-Root: no
 Package: ishtaria-client
 Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends}, libgl1, libvulkan1, fonts-noto-core
+Recommends: libsecret-tools
 Description: client of the Ishtaria virtual planet
  Explore a persistent, federated, Earth-sized virtual planet with a fully
  customisable avatar. Built with the Godot engine.

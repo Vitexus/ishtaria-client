@@ -1,6 +1,6 @@
 # Contributing to ishtaria-client
 
-Thank you. ishtaria-client is the Godot 4.5 game client: rendering, input, windows, local preferences.
+Thank you. ishtaria-client is the Godot 4.8 game client: rendering, input, windows, local preferences.
 
 1. Read the [developer guide](https://git.vitexsoftware.com/Ishtaria/ishtaria-docs/src/branch/main/source/development): `invariants` (short, binding), `local-setup`, `cookbook`.
 2. Open an issue for anything larger than a fix; architectural changes are written as a decision record first.

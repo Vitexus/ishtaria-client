@@ -4,7 +4,7 @@
 #   PLATFORMS="linux linux-arm64 windows macos web" tools/fetch-godot.sh
 # Idempotent.
 set -eu
-VER="${GODOT_VERSION:-4.5}"
+VER="${GODOT_VERSION:-4.8}"
 PLATFORMS="${PLATFORMS:-linux}"
 BASE="https://github.com/godotengine/godot/releases/download/${VER}-stable"
 DIR="$(cd "$(dirname "$0")" && pwd)/godot"

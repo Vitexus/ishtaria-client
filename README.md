@@ -39,7 +39,7 @@ User arguments go after `--` in `GODOT_ARGS`, for example
 `make help` lists the available targets. From the parent directory, use
 `make -C ishtaria-client`.
 
-Open the folder in Godot 4.5. To build the package:
+Open the folder in Godot 4.8. To build the package:
 
 ```sh
 sudo apt install godot4 godot4-export-templates
@@ -53,7 +53,7 @@ into its expected user directory before exporting:
 
 ```sh
 mkdir -p "$HOME/.local/share/godot/export_templates"
-ln -s /usr/share/godot4/export_templates/4.5.stable "$HOME/.local/share/godot/export_templates/4.5.stable"
+ln -s /usr/share/godot4/export_templates/4.8.stable "$HOME/.local/share/godot/export_templates/4.8.stable"
 ```
 
 To export and run a Linux client directly:
@@ -98,13 +98,16 @@ built when `debian/rules` finds the template), and the portal `ishtaria-web` pub
 `/play/`. The look of the terrain differs a little from the desktop build (Compatibility instead of
 Forward+).
 
-The data is large, so the browser build is loaded in stages. The page starts from a small `index.pck` (code, interface,
-characters); the 0 A.D. art (`zeroad.pck`, about half of the data) is downloaded in the background by
-`scripts/asset_packs.gd` while the player types the server address or signs in, kept in the browser's storage under a
-name with its SHA-256 (the next visit downloads nothing, a new build replaces it) and mounted at run time. A connection asked for
-earlier waits for it and shows the progress in the connection window. `tools/web-packs.sh` (run by `make build-web` and
-`debian/rules`) builds `zeroad.pck` with the preset "Web zeroad" and writes `asset-packs.json`; both must be served next to
-`index.html`. `make test-asset-packs` checks the manifest rules. Desktop builds carry all art in one package and fetch nothing.
+The data is large, so the browser build is loaded by need. The page starts from `index.pck` (about 100 MB: code, interface,
+characters, item icons, terrain, skies); every 0 A.D. and Quaternius model (trees, animals, fish, buildings, bridges: 222 models,
+about 170 MB) is a small pack of its own, listed in `asset-packs.json`. After connecting, `scripts/asset_packs.gd` downloads
+the packs for the models the first scene draws (the loading bar shows it) and the scene waits for them; then it reads the
+objects of the places the quests lead to (`/story/markers`) and fetches their packs before the player gets there, and about
+20 s later whatever is left. Packs are kept in the browser's storage under a name with their SHA-256 (the next visit downloads
+nothing, a new build replaces them) and mounted at run time; a pack that cannot be downloaded leaves its model out.
+`tools/web-packs.sh` (run by `make build-web` and `debian/rules`) builds the packs, one export preset each, and the manifest;
+`packs/` and `asset-packs.json` must be served next to `index.html`. `make test-asset-packs` checks the manifest rules.
+Desktop builds carry all models in their one package and fetch nothing.
 
 These builds are **not code-signed or notarized**, and they are not tested by the
 project: Windows SmartScreen and macOS Gatekeeper will warn (on macOS, right-click →

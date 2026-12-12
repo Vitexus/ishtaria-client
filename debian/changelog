@@ -1,3 +1,21 @@
+ishtaria-client (0.6.3) unstable; urgency=medium
+
+  * Browser build: the first scene waits only for the packs of the nearest
+    models and at most six seconds; the other models are drawn when they have
+    arrived.
+
+ -- Vítězslav Dvořák <cybervitexus@gmail.com>  Sat, 14 Nov 2026 19:00:00 +0100
+
+ishtaria-client (0.6.2) unstable; urgency=medium
+
+  * Browser build loads by need: a small index.pck (about 100 MB) starts the
+    game and the 0 A.D. and Quaternius models are downloaded as one pack per
+    model after connecting, for the player's first scene first, then ahead of
+    need for the places of the quest markers and in the background. Packs
+    are cached in the browser. The desktop build is unchanged.
+
+ -- Vítězslav Dvořák <cybervitexus@gmail.com>  Sat, 14 Nov 2026 10:00:00 +0100
+
 ishtaria-client (0.6.0) unstable; urgency=medium
 
   * Answers the player has already heard are greyed out in the dialogue

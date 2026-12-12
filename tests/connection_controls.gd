@@ -156,6 +156,17 @@ func _run() -> void:
 	TranslationServer.set_locale("cs")
 	client._update_translations()
 	_check("Server není dostupný (verze serveru 0.0.9 není kompatibilní (minimum 0.1.0))" in client._status.text, "Incompatible server version error translates to Czech")
+
+	TranslationServer.set_locale("en")
+	client._update_translations()
+	var too_old := JSON.stringify({"server_name": "alpha.example.org", "ruleset": "core-rules@1.0", "server_version": "0.6.0", "min_client_version": "99.0.0"}).to_utf8_buffer()
+	client._on_world_received(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), too_old, client._connection_generation)
+	_check("client version %s is too old (server requires 99.0.0): update the client" % client.client_version() in client._status.text, "A server that requires a newer client is announced to the player")
+	var new_enough := JSON.stringify({"server_name": "alpha.example.org", "ruleset": "core-rules@1.0", "server_version": "0.6.0", "min_client_version": "0.1.0"}).to_utf8_buffer()
+	client._on_world_received(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), new_enough, client._connection_generation)
+	_check(not ("too old" in client._status.text), "A client that meets the announced minimum is not refused")
+	TranslationServer.set_locale("cs")
+	client._update_translations()
 	if DisplayServer.get_name() != "headless":
 		client._creator.hide()
 		for dimensions in [Vector2i(1600, 900), Vector2i(640, 480), Vector2i(360, 640)]:

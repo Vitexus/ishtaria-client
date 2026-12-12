@@ -1,6 +1,6 @@
 # ishtaria-client
 
-The Godot 4.5 game client: rendering, input, windows, local preferences. Licence: MIT. Part of the Ishtaria workspace of several repositories side by side
+The Godot 4.8 game client: rendering, input, windows, local preferences. Licence: MIT. Part of the Ishtaria workspace of several repositories side by side
 (`ishtaria-server`, `ishtaria-client`, `ishtaria-worldgen`, `ishtaria-core`, `ishtaria-content`, `ishtaria-protocol`,
 `ishtaria-docs`): run Git, Cargo and `make` inside the repository you change. Work on `main`; do not commit,
 push or deploy unless asked. Debian/Ubuntu x86-64 is the only supported platform.

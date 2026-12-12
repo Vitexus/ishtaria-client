@@ -11,6 +11,7 @@ const UiKit := preload("res://scripts/ui/ui_kit.gd")
 const PendingActions := preload("res://scripts/ui/pending_actions.gd")
 var nickname_input: LineEdit
 var password_input: LineEdit
+var remember_check: CheckBox
 var packs: OptionButton
 var characters: OptionButton
 var mode: TabBar
@@ -141,6 +142,10 @@ func _ready() -> void:
 	password_input.placeholder_text = tr("At least 8 characters")
 	password_input.custom_minimum_size.y = 36
 	password_column.add_child(password_input)
+	remember_check = CheckBox.new()
+	remember_check.text = "Remember password"
+	remember_check.visible = preload("res://scripts/credential_store.gd").available()
+	column.add_child(remember_check)
 	_appearance = VBoxContainer.new()
 	column.add_child(_appearance)
 	packs = OptionButton.new()
@@ -205,9 +210,11 @@ func lock_character(fixed: String) -> void:
 	if not _locked.is_empty():
 		set_selection(_locked)
 
-func show_setup(nickname: String, selected: String, create := true) -> void:
+func show_setup(nickname: String, selected: String, create := true, remembered := "") -> void:
 	nickname_input.text = nickname
 	password_input.clear()
+	password_input.text = remembered
+	remember_check.button_pressed = not remembered.is_empty()
 	mode.current_tab = 0 if create else 1
 	if not _locked.is_empty():
 		selected = _locked
@@ -340,6 +347,7 @@ func _update_labels() -> void:
 	rotation_slider.tooltip_text = tr("Rotation")
 	nickname_input.tooltip_text = tr("Nickname")
 	password_input.tooltip_text = tr("Password")
+	remember_check.text = tr("Remember password")
 	password_input.placeholder_text = tr("At least 8 characters")
 	var selected := characters.selected
 	_fill_characters()

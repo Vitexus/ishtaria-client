@@ -1,5 +1,5 @@
 #!/usr/bin/make -f
-# Needs Godot 4.5 and its Linux export templates from the godot4 and
+# Needs Godot 4.8 and its Linux export templates from the godot4 and
 # godot4-export-templates packages (nothing is downloaded during the build).
 GODOT ?= /usr/bin/godot4
 # The world a fresh install connects to (release_server.txt, read by scripts/main.gd `default_server_url`); override with
@@ -10,26 +10,26 @@ export XDG_DATA_HOME = $(CURDIR)/build/xdg
 # with both, a headless import crashes on exit. Keep the build self-contained.
 export XDG_CONFIG_HOME = $(CURDIR)/build/xdg-config
 
-# The web build needs the Godot web export template (web_nothreads_release.zip), which the Debian godot4-export-templates package does
-# not ship. The package ishtaria-client-web is built when a template is found: in $(WEB_TEMPLATES) (default: next to the Linux ones),
+# The web build needs the Godot web export template (web_nothreads_release.zip). The Debian godot4-export-templates package ships
+# it since 4.8. The package ishtaria-client-web is built when a template is found: in $(WEB_TEMPLATES) (default: next to the Linux ones),
 # or in debian/web-templates/ (copy it there for a local build). Without one it is left out and ishtaria-client is built as before.
 WEB_TEMPLATE_NAME = web_nothreads_release.zip
-WEB_TEMPLATE_DIRS = $(WEB_TEMPLATES) /usr/share/godot4/export_templates/4.5.stable $(CURDIR)/debian/web-templates
+WEB_TEMPLATE_DIRS = $(WEB_TEMPLATES) /usr/share/godot4/export_templates/4.8.stable $(CURDIR)/debian/web-templates
 WEB_TEMPLATE = $(firstword $(foreach d,$(WEB_TEMPLATE_DIRS),$(wildcard $(d)/$(WEB_TEMPLATE_NAME))))
 
 %:
 	dh $@ $(if $(WEB_TEMPLATE),,-Nishtaria-client-web)
 
 override_dh_auto_build:
-	mkdir -p build $(XDG_DATA_HOME)/godot/export_templates/4.5.stable
-	for f in /usr/share/godot4/export_templates/4.5.stable/*; do ln -sf $$f $(XDG_DATA_HOME)/godot/export_templates/4.5.stable/; done
+	mkdir -p build $(XDG_DATA_HOME)/godot/export_templates/4.8.stable
+	for f in /usr/share/godot4/export_templates/4.8.stable/*; do ln -sf $$f $(XDG_DATA_HOME)/godot/export_templates/4.8.stable/; done
 	$(GODOT) --headless --import
 	printf '%s\n' '$(RELEASE_SERVER)' > release_server.txt
 	$(GODOT) --headless --export-release Linux build/ishtaria-client.x86_64
 	rm -f release_server.txt
 ifneq ($(WEB_TEMPLATE),)
 	mkdir -p build/web
-	ln -sf $(WEB_TEMPLATE) $(XDG_DATA_HOME)/godot/export_templates/4.5.stable/$(WEB_TEMPLATE_NAME)
+	ln -sf $(WEB_TEMPLATE) $(XDG_DATA_HOME)/godot/export_templates/4.8.stable/$(WEB_TEMPLATE_NAME)
 	$(GODOT) --headless --export-release Web build/web/index.html
 	GODOT=$(GODOT) tools/web-packs.sh
 else
@@ -54,7 +54,7 @@ ifneq ($(WEB_TEMPLATE),)
 	# Load before the engine so window.ISHTARIA_SERVER_URL is set when main.gd runs.
 	sed -i 's|</head>|<script src="ishtaria-config.js"></script>\n\t</head>|' \
 		debian/ishtaria-client-web/usr/share/ishtaria-client-web/html/index.html
-	cd debian/ishtaria-client-web/usr/share/ishtaria-client-web/html && ls index.html index.js index.wasm index.pck zeroad.pck asset-packs.json ishtaria-config.js
+	cd debian/ishtaria-client-web/usr/share/ishtaria-client-web/html && ls index.html index.js index.wasm index.pck asset-packs.json ishtaria-config.js packs
 	grep -q 'ishtaria-config.js' debian/ishtaria-client-web/usr/share/ishtaria-client-web/html/index.html
 	# Site-local default (conffile); Apache/nginx Alias this over html/ishtaria-config.js.
 	install -D -m 0644 debian/client-web-config.js \

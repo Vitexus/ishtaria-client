@@ -1,0 +1,27 @@
+extends SceneTree
+
+const STORE := preload("res://scripts/credential_store.gd")
+
+func _initialize() -> void:
+	var failures := 0
+	if not STORE.available():
+		print("secret-tool is missing: nothing to test")
+		quit(0)
+		return
+	var server := "https://example.org"
+	STORE.forget(server, "tester")
+	if STORE.lookup(server, "tester") != "":
+		failures += 1
+		push_error("Nothing is remembered at first")
+	if not STORE.store(server, "tester", "s3cret pass"):
+		failures += 1
+		push_error("Password is stored")
+	if STORE.lookup(server, "tester") != "s3cret pass":
+		failures += 1
+		push_error("Stored password is returned unchanged")
+	STORE.forget(server, "tester")
+	if STORE.lookup(server, "tester") != "":
+		failures += 1
+		push_error("Forgotten password is gone")
+	print("Credential store: ", failures, " failures")
+	quit(1 if failures > 0 else 0)

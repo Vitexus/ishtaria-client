@@ -189,6 +189,24 @@ var server_url := ""
 ## Bearer token for `/world/objects` so the server can unlock Easter-egg clips; empty for guests.
 var auth_token := ""
 var objects_loaded := false
+## The model packs of the browser build (asset_packs.gd); null in tests and where nothing is downloaded.
+var packs: Node
+## A `/world/objects` answer that waits for the packs of its models, and the resources it needs from them.
+var _pending_objects: Variant = null
+var _pending_art: Array[String] = []
+var _art_check_queued := false
+## The answer is drawn without the models that are still on their way; it is drawn again when more of them arrive.
+var _deferred_objects: Variant = null
+var _deferred_art: Array[String] = []
+var _deferred_queued := false
+## How many packs of the nearest models the first scene waits for, and for how long at most (seconds).
+const GATE_PACKS := 8
+const GATE_SECONDS := 6.0
+const REDRAW_SECONDS := 4.0
+## Positions (metres) whose objects were already read only to learn which models the places need, and the queue of the next ones.
+var _prefetched := {}
+var _prefetch_queue: Array[Array] = []
+var _prefetch_request: HTTPRequest
 ## Soft ambient one-shots while an NPC stands (not gated by the server).
 const COMMON_GESTURES := ["Point", "Sad", "Happy", "Salute"]
 var _origin_metres: Array = []
@@ -305,9 +323,14 @@ func _stop_detail_work() -> void:
 	_detail_tasks.clear()
 
 func _ready() -> void:
-	# The browser build mounts the 0 A.D. pack a little later (asset_packs.gd); `load_catalog` is then called by main.gd.
-	if ResourceLoader.exists(preload("res://scripts/asset_packs.gd").SENTINEL):
+	if packs != null and OS.has_feature("web") and not packs.manifest_ready:
+		# The catalogue names models of packs: it is read when the manifest says what the packs hold.
+		packs.manifest_loaded.connect(func() -> void: load_catalog("res://assets/world_objects.json"), CONNECT_ONE_SHOT)
+	else:
 		load_catalog("res://assets/world_objects.json")
+	if packs != null:
+		packs.mounted.connect(_on_art_changed)
+		packs.failed.connect(_on_art_changed)
 	detail = Node3D.new()
 	add_child(detail)
 	detail.top_level = true
@@ -388,6 +411,10 @@ func _show_near_names() -> void:
 	for entry: Array in near.slice(0, NAME_SHOWN_MAX):
 		(entry[1] as Label3D).visible = true
 
+## A scene of the catalogue is bundled, or (browser build) is a model of a pack that is downloaded when it is needed.
+func _scene_known(scene: String) -> bool:
+	return ResourceLoader.exists(scene, "PackedScene") or (packs != null and packs.knows(scene))
+
 func load_catalog(path: String) -> bool:
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if not parsed is Dictionary or parsed.get("version") != 1 or not parsed.get("objects") is Array:
@@ -397,7 +424,7 @@ func load_catalog(path: String) -> bool:
 	for entry: Variant in parsed.objects:
 		if not entry is Dictionary or not entry.get("id") is String or not entry.get("scene") is String or not entry.get("biomes") is Array:
 			return false
-		if entry.id.is_empty() or identifiers.has(entry.id) or not entry.scene.begins_with("res://") or not ResourceLoader.exists(entry.scene, "PackedScene"):
+		if entry.id.is_empty() or identifiers.has(entry.id) or not entry.scene.begins_with("res://") or not _scene_known(entry.scene):
 			return false
 		for biome: Variant in entry.biomes:
 			if not biome is String or not biome in BIOMES:
@@ -918,6 +945,8 @@ func _build_rivers() -> void:
 
 func _cancel_objects() -> void:
 	_region_generation += 1
+	_pending_objects = null
+	_deferred_objects = null
 	if is_instance_valid(_objects_request):
 		_objects_request.cancel_request()
 		_objects_request.queue_free()
@@ -1395,7 +1424,9 @@ func _on_objects_received(result: int, code: int, _headers: PackedStringArray, b
 		_objects_refresh_pending = false
 		refresh_objects()
 
-func apply_objects(data: Variant) -> bool:
+func apply_objects(data: Variant, force_art := false) -> bool:
+	_pending_objects = null
+	_deferred_objects = null
 	if environment.is_empty() or not data is Dictionary or data.get("version") != 1 or data.get("heightmap_sha256") != environment.heightmap_sha256 or data.get("seed") != environment.seed:
 		return false
 	if not data.get("objects") is Array or data.objects.size() > MAX_OBJECTS:
@@ -1431,6 +1462,25 @@ func apply_objects(data: Variant) -> bool:
 		if entry.has("wander") and _parse_route(entry.wander).is_empty():
 			return false
 		accepted.append(entry)
+	if packs != null:
+		# The browser build downloads the models by need: the answer waits for the packs of the models it draws and is then applied.
+		var art := _art_of(data, accepted)
+		if not art.is_empty() and not force_art:
+			# Only the nearest models are waited for, and not for long: the rest is drawn when it arrives.
+			var urgent := _nearest_art(accepted, art)
+			if urgent.is_empty():
+				urgent = art.slice(0, GATE_PACKS)
+			_pending_objects = data
+			_pending_art = urgent
+			packs.request(urgent, packs.URGENT)
+			packs.request(art, packs.NEAR)
+			get_tree().create_timer(GATE_SECONDS).timeout.connect(_gate_expired.bind(data))
+			return true
+		if not art.is_empty():
+			_deferred_objects = data
+			_deferred_art = art
+		# Models that could not be had (a pack failed for good) are left out.
+		accepted = accepted.filter(func(entry: Dictionary) -> bool: return not packs.is_missing(_models[entry.model].scene))
 	_clock_offset_ms = _server_offset(data.get("server_time_ms"))
 	_clear_objects(true)
 	for entry: Dictionary in accepted:
@@ -1445,7 +1495,174 @@ func apply_objects(data: Variant) -> bool:
 	if not apply_terrains(data.get("terrains", [])):
 		return false
 	objects_loaded = true
+	_start_prefetch()
 	return true
+
+## The resources of the packs that an answer of /world/objects draws: the scenes of its objects (`accepted`, or the raw list when
+## only the models are wanted) and of its far scenery, and its 0 A.D. props. Only those whose pack is not mounted.
+func _art_of(data: Dictionary, entries: Array) -> Array[String]:
+	var list: Array[String] = []
+	if packs == null:
+		return list
+	var keys: Array = []
+	for entry: Variant in entries:
+		if entry is Dictionary and entry.get("model") is String:
+			keys.append(entry.model)
+	var far: Variant = data.get("far")
+	if far is Array:
+		for entry: Variant in far:
+			if entry is Dictionary and entry.get("model") is String:
+				keys.append(entry.model)
+	var seen := {}
+	for key: String in keys:
+		if seen.has(key) or not _models.has(key):
+			continue
+		seen[key] = true
+		var scene: String = _models[key].scene
+		if packs.is_missing(scene):
+			list.append(scene)
+	var props: Variant = data.get("props")
+	if props is Array:
+		for entry: Variant in props:
+			if not entry is Dictionary or not entry.get("model") is String:
+				continue
+			var path := ""
+			if entry.model.begins_with("zeroad."):
+				path = packs.resolve_name(entry.model.substr(7))
+			elif entry.model.begins_with("quaternius."):
+				path = packs.quaternius_prop(entry.model.substr(11))
+			if not path.is_empty() and packs.is_missing(path) and not path in list:
+				list.append(path)
+	return list
+
+## The scenes of `art` that the objects nearest to the player use (at most GATE_PACKS), the props' scenes not among them.
+func _nearest_art(entries: Array, art: Array[String]) -> Array[String]:
+	var nearest := {}
+	for entry: Dictionary in entries:
+		var scene: String = _models[entry.model].scene
+		if not scene in art:
+			continue
+		var point := Vector3(entry.position[0], entry.position[1], entry.position[2]).normalized()
+		var distance := point.distance_to(target.normalized()) if target != Vector3.ZERO else 0.0
+		nearest[scene] = minf(distance, nearest.get(scene, INF))
+	var scenes: Array = nearest.keys()
+	scenes.sort_custom(func(a: String, b: String) -> bool: return nearest[a] < nearest[b])
+	var list: Array[String] = []
+	for scene: String in scenes.slice(0, GATE_PACKS):
+		list.append(scene)
+	return list
+
+## The first scene has waited long enough: it is drawn with what is there.
+func _gate_expired(data: Variant) -> void:
+	if _pending_objects == null or not is_same(_pending_objects, data):
+		return
+	_pending_objects = null
+	if not apply_objects(data, true):
+		objects_failed.emit("Surface objects unavailable")
+
+## A pack was mounted or failed: an answer that waits for its models is applied when they are all there (or cannot be had).
+func _on_art_changed(_pack_id: String) -> void:
+	if _pending_objects == null and _deferred_objects != null and not _deferred_queued:
+		_deferred_queued = true
+		get_tree().create_timer(REDRAW_SECONDS).timeout.connect(_redraw_deferred)
+	if _pending_objects == null or _art_check_queued:
+		return
+	_art_check_queued = true
+	_check_pending_art.call_deferred()
+
+## Models that were missing from the drawn answer have arrived: it is drawn again with them (one redraw per few seconds).
+func _redraw_deferred() -> void:
+	_deferred_queued = false
+	if _deferred_objects == null or _pending_objects != null or packs == null:
+		return
+	var data: Variant = _deferred_objects
+	var left: Array[String] = packs.missing(_deferred_art)
+	if left.size() == _deferred_art.size():
+		return
+	if not apply_objects(data, true):
+		objects_failed.emit("Surface objects unavailable")
+
+func _check_pending_art() -> void:
+	_art_check_queued = false
+	if _pending_objects == null or packs == null:
+		return
+	var left: Array[String] = packs.missing(_pending_art)
+	if left.is_empty() or packs.all_failed(left):
+		var data: Variant = _pending_objects
+		_pending_objects = null
+		if not apply_objects(data, true):
+			objects_failed.emit("Surface objects unavailable")
+
+## How much of the models that the waiting answer needs has arrived (0 when none waits), for the loading bar.
+func art_fraction() -> float:
+	if packs == null or _pending_objects == null:
+		return 0.0
+	return packs.progress_of(_pending_art)
+
+## Places the player is going to (server positions in metres, from the quest markers): their objects are read in the background
+## only to learn which models they need, and those packs are asked for before the player gets there.
+var _prefetch_candidates: Array = []
+var _background_started := false
+
+func prefetch_places(positions: Array) -> void:
+	_prefetch_candidates = positions.duplicate()
+	_start_prefetch()
+
+func _start_prefetch() -> void:
+	if packs == null or not packs.manifest_ready or not objects_loaded or server_url.is_empty() or target == Vector3.ZERO:
+		return
+	for position: Variant in _prefetch_candidates:
+		if not position is Array or position.size() != 3:
+			continue
+		var point := Vector3(float(position[0]), float(position[1]), float(position[2]))
+		if not is_finite(point.length()) or point.length() < 1.0:
+			continue
+		var key := "%d:%d:%d" % [roundi(point.x / 400.0), roundi(point.y / 400.0), roundi(point.z / 400.0)]
+		if _prefetched.has(key):
+			continue
+		_prefetched[key] = true
+		# What lies within the detail disk of the player was asked for with the first scene.
+		var distance_km := point.normalized().distance_to(target.normalized()) * RADIUS
+		if distance_km < _detail_radius:
+			continue
+		_prefetch_queue.append([distance_km, point])
+	_prefetch_queue.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	_next_prefetch()
+	if not _background_started:
+		_background_started = true
+		# Whatever is left is fetched when the player has been playing a while: the quiet time of the connection.
+		get_tree().create_timer(20.0).timeout.connect(func() -> void:
+			if packs != null:
+				packs.request_all(packs.BACKGROUND))
+
+func _next_prefetch() -> void:
+	if _prefetch_queue.is_empty() or is_instance_valid(_prefetch_request) or server_url.is_empty():
+		return
+	var point: Vector3 = _prefetch_queue.pop_front()[1]
+	_prefetch_request = HTTPRequest.new()
+	_prefetch_request.timeout = 8.0
+	_prefetch_request.max_redirects = 0
+	_prefetch_request.body_size_limit = 2 * 1024 * 1024
+	add_child(_prefetch_request)
+	_prefetch_request.request_completed.connect(_on_prefetch_received)
+	var headers := PackedStringArray()
+	if not auth_token.is_empty():
+		headers.append("Authorization: Bearer " + auth_token)
+	if _prefetch_request.request(server_url + "/world/objects?x=%.9f&y=%.9f&z=%.9f" % [point.x, point.y, point.z], headers) != OK:
+		_prefetch_request.queue_free()
+		_prefetch_request = null
+
+func _on_prefetch_received(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if is_instance_valid(_prefetch_request):
+		_prefetch_request.queue_free()
+	_prefetch_request = null
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and packs != null:
+		var data: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if data is Dictionary and data.get("objects") is Array:
+			packs.request(_art_of(data, data.objects), packs.NEAR)
+	# One place at a time, a little apart.
+	await get_tree().create_timer(1.0).timeout
+	_next_prefetch()
 
 func _request_memorials() -> void:
 	if server_url.is_empty() or target == Vector3.ZERO or not objects_loaded or is_instance_valid(_memorial_request):
