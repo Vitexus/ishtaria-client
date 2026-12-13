@@ -64,7 +64,9 @@ DROP = (".godot/global_script_class_cache.cfg", ".godot/uid_cache.bin", "project
 for f in sorted(pathlib.Path("build/web/packs").glob("*.pck")):
     data = f.read_bytes()
     magic, version, _maj, _min, _patch, flags = struct.unpack("<4s5I", data[:24])
-    assert magic == b"GDPC" and version == 3 and flags & 2, "unexpected pack format in %s" % f
+    # Godot 4.8 writes PCK v4; for these unencrypted, non-sparse packs its
+    # header and directory layout matches v3.
+    assert magic == b"GDPC" and version in (3, 4) and flags & 2 and not flags & 5, "unexpected pack format in %s" % f
     file_base, dir_offset = struct.unpack("<QQ", data[24:40])
     count = struct.unpack("<I", data[dir_offset:dir_offset + 4])[0]
     at = dir_offset + 4
