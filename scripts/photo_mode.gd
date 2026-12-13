@@ -80,6 +80,8 @@ var _bar: PanelContainer
 var _time_slider: HSlider
 var _fov_slider: HSlider
 var _show_avatar: CheckBox
+var _show_atmosphere: CheckBox
+var _atmosphere_before := true
 var _hint: Label
 var _time_label: Label
 var _notice_until_ms := 0
@@ -150,6 +152,11 @@ func _build() -> void:
 	_show_avatar.button_pressed = true
 	_show_avatar.toggled.connect(_on_avatar_toggled)
 	row.add_child(_show_avatar)
+	_show_atmosphere = CheckBox.new()
+	_show_atmosphere.text = tr("Atmosphere")
+	_show_atmosphere.button_pressed = true
+	_show_atmosphere.toggled.connect(_on_atmosphere_toggled)
+	row.add_child(_show_atmosphere)
 	_dev_label = Label.new()
 	_dev_label.theme_type_variation = &"MutedLabel"
 	_dev_label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
@@ -178,6 +185,8 @@ func open(ui_root: Node, dev := false) -> void:
 		return
 	active = true
 	developer = dev
+	if controls.has_method("set_photo_mode_stationary"):
+		controls.set_photo_mode_stationary(not developer)
 	world = ui_root
 	if is_instance_valid(controls.avatar):
 		_carried_avatar = controls.avatar.position
@@ -192,6 +201,9 @@ func open(ui_root: Node, dev := false) -> void:
 		# The map and its coordinates stay readable, so a screenshot can be placed exactly.
 		world._minimap.set_show_coordinates(true)
 	_spool = 0.0
+	_atmosphere_before = bool(sky.get("atmosphere_enabled")) if sky != null else true
+	_show_atmosphere.set_pressed_no_signal(_atmosphere_before)
+	_on_atmosphere_toggled(_atmosphere_before)
 	_take_over_view()
 	_fov_before = camera.fov
 	_fov_slider.set_value_no_signal(camera.fov)
@@ -218,10 +230,14 @@ func close() -> void:
 	active = false
 	set_process(false)
 	set_process_input(false)
+	if controls != null and controls.has_method("set_photo_mode_stationary"):
+		controls.set_photo_mode_stationary(false)
 	hide()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if sky != null:
 		sky.preview_offset_seconds = 0.0
+		if sky.has_method("set_atmosphere_enabled"):
+			sky.set_atmosphere_enabled(_atmosphere_before)
 	if is_instance_valid(camera):
 		camera.fov = _fov_before
 	_on_avatar_toggled(true)
@@ -255,6 +271,10 @@ func _on_time_changed(value: float) -> void:
 func _on_avatar_toggled(shown: bool) -> void:
 	if controls != null and is_instance_valid(controls.avatar):
 		controls.avatar.visible = shown or not active
+
+func _on_atmosphere_toggled(enabled: bool) -> void:
+	if sky != null and sky.has_method("set_atmosphere_enabled"):
+		sky.set_atmosphere_enabled(enabled)
 
 ## Mouse look and its button. Handled before the interface (`_input`), not in `_unhandled_input`:
 ## the developer mode keeps the HUD on screen, and a Control under the pointer (a datadisk cover,

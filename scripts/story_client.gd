@@ -269,6 +269,12 @@ static func valid_quests(data: Variant) -> bool:
 				return false
 			if excerpt.get("voice") != null and not valid_media_url(excerpt.voice):
 				return false
+		var progress: Variant = entry.get("read_progress")
+		if progress != null:
+			if not progress is Dictionary or not progress.get("read") is int or not progress.get("total") is int:
+				return false
+			if progress.read < 0 or progress.total <= 0 or progress.read > progress.total:
+				return false
 	return true
 
 ## Asks where the quests point to; asked after every quest poll, so a new item shows up within seconds.

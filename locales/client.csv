@@ -403,6 +403,7 @@ Too far away to talk,Too far away to talk,Je příliš daleko na rozhovor
 Not enough gold,Not enough gold,Nemáš dost zlata
 Conversation unavailable,Conversation unavailable,Rozhovor není dostupný
 Quest log,Quest log,Deník úkolů
+Read: %d / %d,Read: %d / %d,Přečteno: %d / %d
 Quest updated: %s,Quest updated: %s,Úkol se změnil: %s
 No quests yet,No quests yet,Zatím žádné úkoly
 Finished,Finished,Splněno
@@ -716,3 +717,4 @@ environment,environment,prostředí
 city,city,město
 textures,textures,textury
 character,character,postava
+Atmosphere,Atmosphere,Atmosféra

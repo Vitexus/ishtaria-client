@@ -1,3 +1,10 @@
+ishtaria-client (0.6.4) unstable; urgency=medium
+
+  * Quest journal: show progress through the Gilgamesh tablet quest
+  * Photo mode and planetary scenery improvements
+
+ -- vitex <vitex@krax.vitexsoftware.brevnov.czf>  Sun, 13 Dec 2026 15:25:48 +0100
+
 ishtaria-client (0.6.3) unstable; urgency=medium
 
   * Browser build: the first scene waits only for the packs of the nearest

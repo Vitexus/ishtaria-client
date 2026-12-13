@@ -15,6 +15,10 @@ class StubControls extends Node:
 	var ground_surface: Node = null
 	var _anchor_metres: Array = [0.0, 0.0, 0.0]
 	var _position_target := Vector3.ZERO
+	var photo_mode_stationary := false
+
+	func set_photo_mode_stationary(enabled: bool) -> void:
+		photo_mode_stationary = enabled
 
 	## The real controls pull the avatar to the acknowledged position and ground it every frame.
 	func _process(_delta: float) -> void:
@@ -49,6 +53,10 @@ class StubEnvironment extends Node3D:
 
 class StubSky extends Node:
 	var preview_offset_seconds := 0.0
+	var atmosphere_enabled := true
+
+	func set_atmosphere_enabled(enabled: bool) -> void:
+		atmosphere_enabled = enabled
 
 	func solar_seconds_at(_direction: Vector3) -> float:
 		return 3600.0
@@ -104,6 +112,7 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 	_check(photo.active, "the mode opens")
+	_check(controls.photo_mode_stationary, "photo mode keeps the player at the current position")
 	_check(not other.visible, "the rest of the interface steps aside")
 	# The bar carries sliders and a switch, so the pointer has to stay the player's. Headless has no
 	# pointer to capture and always reads back VISIBLE, so only a native run can tell.
@@ -116,6 +125,8 @@ func _run() -> void:
 	_check(sky.preview_offset_seconds == 3600.0, "the time slider carries the sun for the picture: %f" % sky.preview_offset_seconds)
 	photo._fov_slider.value = 30.0
 	_check(camera.fov == 30.0, "the field of view follows its slider: %f" % camera.fov)
+	photo._show_atmosphere.button_pressed = false
+	_check(not sky.atmosphere_enabled, "the atmosphere can be hidden for a clear aerial view")
 
 	photo._show_avatar.button_pressed = false
 	_check(not avatar.visible, "the character can be left out of the picture")
@@ -129,9 +140,11 @@ func _run() -> void:
 	photo.close()
 	await process_frame
 	_check(not photo.active, "the mode closes")
+	_check(not controls.photo_mode_stationary, "closing photo mode restores player movement")
 	_check(other.visible, "the interface comes back")
 	_check(avatar.visible, "the character comes back")
 	_check(sky.preview_offset_seconds == 0.0, "the world's own sun is put back: %f" % sky.preview_offset_seconds)
+	_check(sky.atmosphere_enabled, "the atmosphere is restored when photo mode closes")
 	_check(camera.fov == 75.0, "the field of view is put back: %f" % camera.fov)
 	photo.open(ui_root)
 	await process_frame
@@ -150,6 +163,7 @@ func _run() -> void:
 	photo.open(ui_root, true)
 	await process_frame
 	await process_frame
+	_check(not controls.photo_mode_stationary, "developer mode keeps carrying the player with the camera")
 	_check(photo._dev_label.visible, "the developer readout is shown")
 	var camera_track: Array[Vector3] = []
 	for frame in 5:

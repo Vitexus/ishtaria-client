@@ -29,6 +29,8 @@ var surface_blend := 0.0
 var _settings: Dictionary = {}
 ## Volumetric light shafts (client preference, costs frame time); only in the local surface view.
 var light_shafts := false
+## Photo and developer modes can temporarily clear atmospheric perspective for aerial views.
+var atmosphere_enabled := true
 var _local_view := false
 var sun_direction := Vector3.RIGHT
 var moon_direction := Vector3.LEFT
@@ -348,7 +350,7 @@ func set_altitude(altitude_m: float, local_view := false) -> void:
 	surface_blend = 1.0 - smoothstep(8000.0, 30000.0, altitude_m)
 	material.set_shader_parameter("surface_blend", surface_blend)
 	material.set_shader_parameter("horizon_dip", acos(6371000.0 / (6371000.0 + _altitude_m)))
-	environment.fog_enabled = local_view and float(_settings.fog_density) > 0.0
+	environment.fog_enabled = atmosphere_enabled and local_view and float(_settings.fog_density) > 0.0
 	_local_view = local_view
 	_apply_light_shafts()
 	# Atmospheric perspective: the server's fog colour tints the far end of the detail disk (scene units are
@@ -365,9 +367,14 @@ func set_light_shafts(enabled: bool) -> void:
 	light_shafts = enabled
 	_apply_light_shafts()
 
+func set_atmosphere_enabled(enabled: bool) -> void:
+	atmosphere_enabled = enabled
+	environment.fog_enabled = enabled and _local_view and float(_settings.get("fog_density", 0.0)) > 0.0
+	_apply_light_shafts()
+
 ## Gentle volumetric haze lit by the sun, in kilometres like the rest of the scene; fades with daylight.
 func _apply_light_shafts() -> void:
-	var active := light_shafts and _local_view and not _settings.is_empty()
+	var active := atmosphere_enabled and light_shafts and _local_view and not _settings.is_empty()
 	environment.volumetric_fog_enabled = active
 	if not active:
 		return

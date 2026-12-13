@@ -94,3 +94,10 @@ func _render() -> void:
 		step.text = _text(quest.text_key)
 		step.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		list.add_child(step)
+		var progress: Variant = quest.get("read_progress")
+		if progress is Dictionary:
+			var count := Label.new()
+			count.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+			count.text = tr("Read: %d / %d") % [int(progress.read), int(progress.total)]
+			count.add_theme_color_override("font_color", Color(0.82, 0.78, 0.68))
+			list.add_child(count)

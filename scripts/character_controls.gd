@@ -74,6 +74,8 @@ var _lift_distance_from := 0.0
 ## Close to the character the orbit of the camera is not squeezed against the ground, so the view really points up.
 const LIFT_DISTANCE_M := 1.8
 var active := false
+## F2 owns the movement keys for the camera, so player movement must stay stopped while it is open.
+var photo_mode_stationary := false
 ## Emitted about once per stride of acknowledged ground walking (not in the air or in water); the main scene plays a step.
 signal footstep
 const STRIDE_WALK_M := 1.5
@@ -348,7 +350,7 @@ func heading() -> Vector3:
 	return tangent.rotated(direction, yaw)
 
 func intent() -> Vector3:
-	if not active or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if not active or photo_mode_stationary or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return Vector3.ZERO
 	var axes := Input.get_vector(ACTIONS[2], ACTIONS[3], ACTIONS[0], ACTIONS[1])
 	return (heading() * -axes.y + heading().cross(direction) * axes.x).limit_length(1.0)
@@ -358,13 +360,20 @@ func is_jump_event(event: InputEvent) -> bool:
 	return matches_action(event, JUMP)
 
 func queue_jump() -> void:
-	if active and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not airborne and not jump_pending:
+	if active and not photo_mode_stationary and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not airborne and not jump_pending:
 		jump_direction = intent()
 		jump_running = running()
 		jump_pending = true
 
 func running() -> bool:
-	return active and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("run")
+	return active and not photo_mode_stationary and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("run")
+
+func set_photo_mode_stationary(enabled: bool) -> void:
+	photo_mode_stationary = enabled
+	if enabled:
+		jump_pending = false
+		jump_direction = Vector3.ZERO
+		jump_running = false
 
 func apply_position(data: Variant, is_moving: bool) -> bool:
 	if not data is Dictionary or not data.get("sequence") is String or not data.sequence.is_valid_int():

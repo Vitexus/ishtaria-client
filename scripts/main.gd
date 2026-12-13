@@ -1877,6 +1877,7 @@ func _interact() -> void:
 func _on_reading_ready(_place_id: String, card: Dictionary) -> void:
 	_controls.release_mouse()
 	_dialogue.show_reading(card)
+	_story.load_quests()
 
 func _on_dialogue_choice(npc_id: String, seq: int, choice: int) -> void:
 	# Server injects apology as choice index 65000 on hostile NPCs.
@@ -1910,6 +1911,7 @@ func _on_dialogue_changed(reply: Dictionary) -> void:
 		_play_flourish(reply.npc_id, flourish)
 	# Choices can pay or reward gold and items: refresh the HUD and the inventory.
 	_session.refresh()
+	_story.load_quests()
 	if reply.open:
 		_controls.release_mouse()
 	elif _pending_apology:
@@ -2710,7 +2712,7 @@ func _on_vehicle_moved(position: Array) -> void:
 	_remember_position({"x": position[0], "y": position[1], "z": position[2]})
 	_surface_direction = _controls.direction
 	if _environment.target.distance_to(_surface_direction) * PLANET_RADIUS > 0.10:
-		_environment.show_region(_surface_direction)
+		_environment.stream_terrain(_surface_direction)
 
 func _on_swimming_changed(swimming: bool) -> void:
 	_controls.set_swimming(swimming)
@@ -2727,7 +2729,7 @@ func _on_player_position(position: Dictionary, moving: bool, sitting: bool = fal
 	if _controls.active and _controls.apply_position(position, moving):
 		_surface_direction = _controls.direction
 		if _environment.target.distance_to(_surface_direction) * PLANET_RADIUS > 0.10:
-			_environment.show_region(_surface_direction)
+			_environment.stream_terrain(_surface_direction)
 
 ## The last second of the landing: the camera flies from the overview straight above the player (where the descent ended) to the
 ## view behind them, eased at both ends, and the controls start when it arrives. The pose it flies to is the one the controls give
