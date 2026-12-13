@@ -930,6 +930,12 @@ var _pending_remember := false
 func _on_credentials_submitted(nickname: String, password: String, character: String, create: bool) -> void:
 	_pending_password = password
 	_pending_remember = _creator.remember_check.visible and _creator.remember_check.button_pressed
+	if CREDENTIALS.available():
+		var settings := ConfigFile.new()
+		settings.load(_settings_path)
+		settings.set_value("player", "remember_password", _pending_remember)
+		if settings.save(_settings_path) != OK:
+			_set_feedback("Could not save player preference")
 	_session.submit(nickname, password, character, create)
 
 ## After a successful sign-in: keeps the password in the keyring when asked to, forgets it otherwise.
@@ -952,7 +958,8 @@ func _open_player() -> void:
 	var nickname: Variant = settings.get_value("player", "nickname", "")
 	var character: Variant = settings.get_value("player", "character", preload("res://scripts/character_catalog.gd").DEFAULT_CHARACTER)
 	var remembered := CREDENTIALS.lookup(_session.server_url, nickname) if nickname is String else ""
-	_creator.show_setup(nickname if nickname is String else "", character if character is String else "", nickname == "", remembered)
+	var remember: bool = settings.get_value("player", "remember_password", true) == true
+	_creator.show_setup(nickname if nickname is String else "", character if character is String else "", nickname == "", remembered, remember)
 	_startup_pending = false
 
 func _new_character() -> void:
@@ -1499,6 +1506,19 @@ func _show_loading_progress() -> void:
 	done += 1.0 if _environment.objects_loaded else 0.9 * _environment.art_fraction()
 	done += 1.0 if is_instance_valid(_controls.avatar) else 0.0
 	done += _environment.detail_fraction()
+	# The phase the bar waits on, said in the caption: the first thing still missing.
+	var step := ""
+	if strip < 1.0:
+		step = "terrain"
+	elif _environment.environment.is_empty():
+		step = "environment"
+	elif not _environment.objects_loaded:
+		step = "city"
+	elif _environment.is_detail_pending():
+		step = "textures"
+	elif not is_instance_valid(_controls.avatar):
+		step = "character"
+	_loading.show_step(step)
 	# From the moment the planet is drawn until the world is ready; when that is quick, the bar only runs through.
 	if done >= 5.0 - 0.0001 and _environment.objects_loaded and not _environment.is_detail_pending():
 		_loading.finish()
@@ -3084,6 +3104,14 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		if not event.echo:
 			_escape_pressed()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3 and _controls.active and not _game_ui_open() and _environment.objects_loaded:
+		# The developer mode: the HUD stays (map and compass) and the character follows the camera.
+		if _photo.active:
+			_photo.close()
+			_controls.capture_mouse()
+		else:
+			_photo.open(self, true)
 		get_viewport().set_input_as_handled()
 	elif _controls.matches_action(event, _controls.PHOTO_MODE) and _controls.active and not _game_ui_open() and _environment.objects_loaded:
 		if event.pressed and not event.echo:

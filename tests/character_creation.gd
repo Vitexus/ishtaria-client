@@ -459,6 +459,11 @@ func _test_creation() -> void:
 			root.get_texture().get_image().save_png("/tmp/ishtaria-signin-cs-%sx%s.png" % [dimensions.x, dimensions.y])
 	client._creator.back_button.pressed.emit()
 	_check(not client._creator.visible and not client._connection_enabled and client._creator.password_input.text.is_empty(), "Change server returns to server selection without credentials")
+	client._creator.show_setup("PlayerOne", "survivors/survivorMaleB", false, "", false)
+	_check(not client._creator.remember_check.button_pressed, "Remember password follows the saved preference")
+	client._creator.show_setup("PlayerOne", "survivors/survivorMaleB", false, "stored-secret")
+	_check(client._creator.password_input.text == "stored-secret" and client._creator.remember_check.button_pressed, "A remembered password is offered on the next sign-in")
+	client._creator.hide()
 	var test_url := OS.get_environment("ISHTARIA_PLAYER_TEST_URL")
 	if not test_url.is_empty():
 		await _test_accounts(client, test_url, path)

@@ -244,6 +244,16 @@ func clock_state() -> Dictionary:
 		return {}
 	return _clock_at(_solar.unix_seconds + (Time.get_ticks_msec() - _sync_ticks) / 1000.0)
 
+## The local solar time at any place, as `clock_state` gives it at the observer: the developer
+## camera flies away from where the character's clock stands. Includes photo mode's preview
+## offset; negative when the sun is not known yet.
+func solar_seconds_at(direction: Vector3) -> float:
+	if _solar.is_empty() or direction == Vector3.ZERO:
+		return -1.0
+	var sun := solar_direction(_solar_now())
+	var hour_angle := atan2(direction.z, direction.x) - atan2(sun.z, sun.x)
+	return fposmod(43200.0 + hour_angle * 86400.0 / TAU, 86400.0)
+
 func _clock_at(seconds: float) -> Dictionary:
 	var direction := solar_direction(seconds)
 	var hour_angle := atan2(_observer.z, _observer.x) - atan2(direction.z, direction.x)

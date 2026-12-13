@@ -32,6 +32,10 @@ const DETAIL_EDGE_FEATHER := 0.08
 const DETAIL_SEGMENTS := 128
 ## Upper bound when the disk grows with a patch (keeps rebuild cost bounded).
 const DETAIL_SEGMENTS_MAX := 192
+## How far the developer flight must move before the scenery around it is fetched again (km):
+## the ground follows every hundred metres, but a city is large and clearing and rebuilding it
+## at the spool's top speed would only flicker.
+const DEV_OBJECTS_KM := 0.3
 const MEMORIALS := preload("res://scripts/survival_panel.gd")
 const CHARACTERS := preload("res://scripts/character_catalog.gd")
 const FACE := preload("res://scripts/character_face.gd")
@@ -219,6 +223,8 @@ var _landing_anchor: Array = []
 var _building_anchor: Array = []
 var _models: Dictionary = {}
 var _objects_request: HTTPRequest
+## Where the developer flight last fetched the scenery (unit vector), or zero before the first fetch.
+var _streamed_objects := Vector3.ZERO
 ## Drop/pickup asked for a refresh while a region fetch was already in flight.
 var _objects_refresh_pending := false
 ## Landscape patches of datadisk places (ADR 0013): their metadata arrives with the region,
@@ -497,6 +503,7 @@ func clear_world() -> void:
 	environment.clear()
 	heightmap = PackedFloat32Array()
 	target = Vector3.ZERO
+	_streamed_objects = Vector3.ZERO
 	server_url = ""
 	_origin_metres.clear()
 	_landing_anchor = []
@@ -653,7 +660,9 @@ var _river_segments: Array = []
 var _disk_rivers: Array = []
 ## The water of a river is this part of its carved reach wide, as the server has it (`DISK_RIVER_WATER_SHARE`).
 const DISK_RIVER_REACH_PER_WIDTH := 1.0 / 1.3
-## What a datadisk may tell (the server's limits): its widest water, how many rivers and points.
+## What a datadisk may tell (the server's limits): its narrowest and widest water, how many rivers and points.
+## A metre is the width of the smallest irrigation ditch of the Early Dynastic canal networks.
+const DISK_RIVER_WIDTH_MIN_M := 1.0
 const DISK_RIVER_WIDTH_MAX_M := 400.0
 const DISK_RIVERS_MAX := 6000
 const DISK_RIVER_POINTS_MAX := 200000
@@ -746,7 +755,7 @@ func set_disk_rivers(rivers: Variant) -> void:
 				if not (latitude is float or latitude is int) or not (longitude is float or longitude is int) or not (width is float or width is int):
 					valid = false
 					break
-				if absf(float(latitude)) > 90.0 or absf(float(longitude)) > 180.0 or float(width) < 10.0 or float(width) > DISK_RIVER_WIDTH_MAX_M:
+				if absf(float(latitude)) > 90.0 or absf(float(longitude)) > 180.0 or float(width) < DISK_RIVER_WIDTH_MIN_M or float(width) > DISK_RIVER_WIDTH_MAX_M:
 					valid = false
 					break
 				var lat := deg_to_rad(float(latitude))
@@ -916,23 +925,31 @@ func _build_rivers() -> void:
 		var end := Vector3(segment[1][0], segment[1][1], segment[1][2])
 		var sideways := start.cross(end).normalized()
 		var width := float(segment[2]) * RIVER_WATER_SHARE / (RADIUS * 1000.0)
-		# The coarse rivers are cut in sixteen; a datadisk's stream is one piece unless it is long.
-		var slices := 16 if ribbon_index < _river_segments.size() else clampi(int(ceil(start.distance_to(end) * RADIUS * 1000.0 / 2000.0)), 1, 16)
-		for step in slices:
-			var first := start.slerp(end, float(step) / slices).normalized()
-			var second := start.slerp(end, (step + 1.0) / slices).normalized()
-			var corners: Array[Vector3] = []
-			for direction in [first - sideways * width, first + sideways * width, second - sideways * width, second + sideways * width]:
-				var unit: Vector3 = direction.normalized()
-				var water := maxf(elevation64_base([unit.x, unit.y, unit.z]) - RIVER_LEVEL_M / 1000.0, 0.0)
-				var sample_index := environment_index(unit)
-				if int(environment.biomes[sample_index]) == 1:
-					water = maxf(water, environment.water_m[sample_index] / 1000.0)
-				corners.append(unit * (RADIUS + water + 0.003))
-			for corner in [0, 2, 1, 1, 2, 3]:
-				tool.set_normal(corners[corner].normalized())
-				tool.add_vertex(corners[corner])
-				vertices += 1
+		var disk := ribbon_index >= _river_segments.size()
+		# A datadisk river is not drawn where a landscape patch replaces the ground (the patch draws
+		# its own water), unless the patch is a plain one that lets rivers through. The course is
+		# clipped exactly at the patch edge, so the river meets the patch's water without a gap.
+		for piece: Array in _river_pieces(start, end, disk):
+			var from: float = piece[0]
+			var to: float = piece[1]
+			# The coarse rivers are cut in sixteen; a datadisk's stream is one piece unless it is long.
+			var length_m := start.slerp(end, to).distance_to(start.slerp(end, from)) * RADIUS * 1000.0
+			var slices := 16 if not disk else clampi(int(ceil(length_m / 2000.0)), 1, 16)
+			for step in slices:
+				var first := start.slerp(end, from + (to - from) * float(step) / slices).normalized()
+				var second := start.slerp(end, from + (to - from) * float(step + 1) / slices).normalized()
+				var corners: Array[Vector3] = []
+				for direction in [first - sideways * width, first + sideways * width, second - sideways * width, second + sideways * width]:
+					var unit: Vector3 = direction.normalized()
+					var water := maxf(elevation64_base([unit.x, unit.y, unit.z]) - RIVER_LEVEL_M / 1000.0, 0.0)
+					var sample_index := environment_index(unit)
+					if int(environment.biomes[sample_index]) == 1:
+						water = maxf(water, environment.water_m[sample_index] / 1000.0)
+					corners.append(unit * (RADIUS + water + 0.003))
+				for corner in [0, 2, 1, 1, 2, 3]:
+					tool.set_normal(corners[corner].normalized())
+					tool.add_vertex(corners[corner])
+					vertices += 1
 	if vertices == 0:
 		return
 	var rivers := MeshInstance3D.new()
@@ -942,6 +959,65 @@ func _build_rivers() -> void:
 	_rivers_material.shader = preload("res://scripts/river_ribbon.gdshader")
 	rivers.material_override = _rivers_material
 	add_child(rivers)
+
+## The visible parts of a river segment as [from, to] fractions: a datadisk river is cut where a
+## landscape patch with a clearing mask replaces the ground, exactly at the patch's edge.
+func _river_pieces(start: Vector3, end: Vector3, disk: bool) -> Array:
+	if not disk or _terrain_patches.is_empty():
+		return [[0.0, 1.0]]
+	var blocked: Array = []
+	for patch: Dictionary in _terrain_patches:
+		if String(patch.get("clear_url", "")) != "":
+			var piece := _patch_interval(patch, start, end)
+			if piece[0] < piece[1]:
+				blocked.append(piece)
+	if blocked.is_empty():
+		return [[0.0, 1.0]]
+	blocked.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var merged: Array = []
+	for piece: Array in blocked:
+		if not merged.is_empty() and piece[0] <= float(merged[-1][1]):
+			merged[-1][1] = maxf(float(merged[-1][1]), piece[1])
+		else:
+			merged.append([piece[0], piece[1]])
+	var pieces: Array = []
+	var at := 0.0
+	for piece: Array in merged:
+		if piece[0] > at:
+			pieces.append([at, piece[0]])
+		at = maxf(at, float(piece[1]))
+	if at < 1.0:
+		pieces.append([at, 1.0])
+	return pieces
+
+## The part of a segment inside a patch's rectangle as [from, to] fractions (Liang-Barsky).
+## The patch's local frame is almost linear along a segment, so the straight line in local
+## coordinates is exact enough (metres over a few kilometres).
+func _patch_interval(patch: Dictionary, start: Vector3, end: Vector3) -> Array:
+	var axes: Array = patch.axes
+	var axis_x := Vector3(axes[0][0], axes[0][1], axes[0][2])
+	var axis_z := Vector3(axes[1][0], axes[1][1], axes[1][2])
+	var a := Vector2(RADIUS * 1000.0 * start.dot(axis_x) - float(patch.offset[0]),
+		RADIUS * 1000.0 * start.dot(axis_z) - float(patch.offset[1]))
+	var b := Vector2(RADIUS * 1000.0 * end.dot(axis_x) - float(patch.offset[0]),
+		RADIUS * 1000.0 * end.dot(axis_z) - float(patch.offset[1]))
+	var half := Vector2(float(patch.extent[0]) * 0.5, float(patch.extent[1]) * 0.5)
+	var d := b - a
+	var enter := 0.0
+	var leave := 1.0
+	var p := [-d.x, d.x, -d.y, d.y]
+	var q := [a.x + half.x, half.x - a.x, a.y + half.y, half.y - a.y]
+	for i in 4:
+		if absf(p[i]) < 0.000001:
+			if q[i] < 0.0:
+				return [1.0, 0.0]
+		else:
+			var t: float = q[i] / p[i]
+			if p[i] < 0.0:
+				enter = maxf(enter, t)
+			else:
+				leave = minf(leave, t)
+	return [enter, leave] if enter < leave else [1.0, 0.0]
 
 func _cancel_objects() -> void:
 	_region_generation += 1
@@ -1020,6 +1096,34 @@ func show_region(direction: Vector3) -> void:
 		return
 	_build_detail()
 	_request_objects(direction.normalized())
+
+## Rebuilds the detail disk around a direction. With `with_objects` the scenery of the new region
+## is fetched as well (the developer flight): the city and its buildings follow the flying camera,
+## not only the ground. Without it the trees and the people stay those the game streamed around
+## the character.
+func stream_terrain(direction: Vector3, with_objects := true) -> void:
+	if heightmap.is_empty() or environment.is_empty():
+		return
+	target = direction
+	_build_detail()
+	if with_objects:
+		_stream_objects(direction.normalized())
+
+## Fetches the scenery around the flight, at most every `DEV_OBJECTS_KM` of it. A request still in
+## flight for an older place is cancelled: the client judges an answer against the region it now
+## stands in, so a stale answer would only be rejected.
+func _stream_objects(unit: Vector3) -> void:
+	if server_url.is_empty() or not _objects_needed(unit):
+		return
+	_streamed_objects = unit
+	if is_instance_valid(_objects_request):
+		_cancel_objects()
+	_request_objects(unit)
+
+## Whether the scenery at a direction is worth fetching: the first time, and then only after the
+## flight has left the region of the last fetch by `DEV_OBJECTS_KM`.
+func _objects_needed(unit: Vector3) -> bool:
+	return _streamed_objects == Vector3.ZERO or _streamed_objects.distance_to(unit) * RADIUS >= DEV_OBJECTS_KM
 
 ## How far the patched detail disk reaches (km). Grows with the largest landscape patch so a
 ## city like Uruk is not cut by a 700 m circle, but stays capped for mesh cost.
@@ -2212,6 +2316,7 @@ func apply_terrains(data: Variant) -> bool:
 			patch.width = old.width
 			patch.height = old.height
 	_terrain_patches = patches
+	_build_rivers()
 	var rebuild := false
 	for patch: Dictionary in patches:
 		if patch.grid == null:

@@ -5,8 +5,11 @@ const STORE := preload("res://scripts/credential_store.gd")
 func _initialize() -> void:
 	var failures := 0
 	if not STORE.available():
-		print("secret-tool is missing: nothing to test")
-		quit(0)
+		if STORE.lookup("https://example.org", "tester") != "" or STORE.store("https://example.org", "tester", "s3cret pass"):
+			failures += 1
+			push_error("Nothing is remembered without a keyring")
+		print("secret-tool is missing: nothing is remembered")
+		quit(1 if failures > 0 else 0)
 		return
 	var server := "https://example.org"
 	STORE.forget(server, "tester")

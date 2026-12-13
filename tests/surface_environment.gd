@@ -147,6 +147,34 @@ func _test_coarse_river(surface: Node3D) -> void:
 	surface.environment.biomes[index + 1] = saved[3]
 	surface._index_rivers()
 
+## A datadisk river is clipped exactly at a landscape patch that has a clearing mask: it is drawn
+## up to the patch edge on both sides and not under it, so it meets the patch's own water without a gap.
+func _test_river_clipping(surface: Node3D) -> void:
+	var saved: Array = surface._terrain_patches
+	var point: Array = surface._unit64([1.0, 0.0, 0.0])
+	var axes: Array = surface._terrain_axes(point)
+	var across := Vector3(axes[0][0], axes[0][1], axes[0][2])
+	var middle := Vector3(point[0], point[1], point[2])
+	var patch := {"place": "blocking", "anchor": [middle.x * 6371.0, middle.y * 6371.0, middle.z * 6371.0], "anchor_height_m": 0.0, "extent": [400.0, 400.0], "offset": [0.0, 0.0], "feather": 50.0, "axes": axes, "heightmap_url": "", "water_url": "", "clear_url": "res://clear.png", "grid": null, "water_grid": null, "clear_image": null, "width": 0, "height": 0}
+	surface._terrain_patches = [patch]
+	var start := (middle - across * 0.0005).normalized()
+	var end := (middle + across * 0.0005).normalized()
+	var length_m := start.angle_to(end) * 6371000.0
+	var piece: Array = surface._patch_interval(patch, start, end)
+	var span_m: float = (float(piece[1]) - float(piece[0])) * length_m
+	_check(piece[0] < piece[1] and absf(span_m - 400.0) < 20.0, "The patch blocks a river over its own width, not more")
+	var pieces: Array = surface._river_pieces(start, end, true)
+	_check(pieces.size() == 2 and float(pieces[0][0]) == 0.0 and absf(float(pieces[-1][1]) - 1.0) < 0.000001, "The river is drawn up to the patch edge on both sides")
+	_check(absf(float(pieces[0][1]) - float(piece[0])) < 0.000001 and absf(float(pieces[1][0]) - float(piece[1])) < 0.000001, "The river's pieces meet the patch exactly")
+	_check(surface._river_pieces(start, end, false).size() == 1, "The base planet's rivers are not clipped")
+	var inner_start := (middle - across * 0.00002).normalized()
+	var inner_end := (middle + across * 0.00002).normalized()
+	_check(surface._river_pieces(inner_start, inner_end, true).is_empty(), "A river under the patch draws nothing")
+	patch["clear_url"] = ""
+	surface._terrain_patches = [patch]
+	_check(surface._river_pieces(start, end, true).size() == 1, "A plain patch lets the river through, as the server does")
+	surface._terrain_patches = saved
+
 ## Grass is decorative and deterministic: the same place grows the same tufts, only grassy ground grows any.
 func _test_grass(surface: Node3D) -> void:
 	surface.show_region(Vector3.FORWARD)
@@ -163,6 +191,18 @@ func _test_grass(surface: Node3D) -> void:
 	_check(_grass_signature(surface)[0] > forest_count, "Grassland is thicker than forest floor")
 	surface.environment.biomes.fill(5)
 	surface.show_region(Vector3.FORWARD)
+
+## The developer flight fetches the scenery around it, but not at every step of the ground: a
+## city is asked for again only after `DEV_OBJECTS_KM` of flight.
+func _test_dev_stream(surface: Node3D) -> void:
+	surface._streamed_objects = Vector3.ZERO
+	_check(surface._objects_needed(Vector3.RIGHT), "The first scenery fetch of the flight always happens")
+	surface._streamed_objects = Vector3.RIGHT
+	var half: float = surface.DEV_OBJECTS_KM * 0.5 / surface.RADIUS
+	_check(not surface._objects_needed(Vector3(cos(half), sin(half), 0.0)), "Half the distance does not fetch the scenery again")
+	var twice: float = surface.DEV_OBJECTS_KM * 2.0 / surface.RADIUS
+	_check(surface._objects_needed(Vector3(cos(twice), sin(twice), 0.0)), "Beyond the distance the scenery is fetched again")
+	surface._streamed_objects = Vector3.ZERO
 
 ## [tufts, checksum of every transform] of the grass under the region.
 func _grass_signature(surface: Node3D) -> Array:
@@ -289,6 +329,7 @@ func _run() -> void:
 	_check(surface.apply_environment(data, "fixture", data.seed), "Valid server environment is accepted")
 	surface.show_region(Vector3.FORWARD)
 	_check(surface.placements.is_empty() and not surface.objects_loaded, "Missing backend objects are not replaced by invented local obstacles")
+	_test_dev_stream(surface)
 	var objects := _object_fixture(surface)
 	_check(surface.apply_objects(objects), "Authoritative object region is accepted")
 	_check(surface.placements.size() == 160 and surface.objects_loaded, "Forest streams the server's bounded populated region")
@@ -360,6 +401,7 @@ func _run() -> void:
 	_test_pond(surface)
 	_test_sunken_patch(surface)
 	_test_coarse_river(surface)
+	_test_river_clipping(surface)
 	for placement in surface.placements:
 		_check(placement.position.is_finite() and absf(placement.position.length() - (surface.RADIUS + surface.elevation(placement.position) + 0.0005)) < 0.002, "Objects stand on actual terrain")
 	# The local relief is generated into the server's strip (ADR 0020, tested in ishtaria-worldgen);

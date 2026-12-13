@@ -1,16 +1,21 @@
 extends RefCounted
 ## Remembers a player's password in the system keyring (libsecret, through `secret-tool`), never in
-## `user://client.cfg`. Without `secret-tool` nothing is stored and `available()` is false, so the client
-## asks for the password every time. One entry per server address and nickname.
+## `user://client.cfg`. The desktop client keeps the last password and offers it on sign-in; the
+## browser client never remembers one, so it asks for the password at every launch. Without
+## `secret-tool` nothing is stored and `available()` is false. One entry per server address and nickname.
 
 const TOOL := "secret-tool"
 
 static var _available := -1
 
+## Only a desktop build may use the system keyring: a browser tab must ask again at every launch.
+static func can_remember() -> bool:
+	return not OS.has_feature("web") and OS.get_name() == "Linux"
+
 static func available() -> bool:
 	if _available < 0:
 		var output := []
-		_available = 1 if OS.get_name() == "Linux" and OS.execute("which", [TOOL], output) == OK else 0
+		_available = 1 if can_remember() and OS.execute("which", [TOOL], output) == OK else 0
 	return _available == 1
 
 static func _attributes(server: String, nickname: String) -> PackedStringArray:

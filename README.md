@@ -181,7 +181,10 @@ section of `user://client.cfg`. Subsequent launches and reconnections automatica
 open **Sign in** with the remembered nickname after server verification, not
 **New player**. Logout also returns to sign-in; authentication is never automatic.
 Passwords and session tokens
-are never written to settings. Tokens exist only in memory and are cleared on
+are never written to settings. The desktop client keeps the last password in the
+system keyring when one is available (Linux with `secret-tool`; **Remember password**
+is ticked by default) and offers it on sign-in; the browser client never stores it and
+asks for the password at every launch. Tokens exist only in memory and are cleared on
 disconnect, server change or logout. **Sign out** also revokes the server session.
 
 The HUD uses the authenticated server profile and refreshes it every ten seconds.

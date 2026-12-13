@@ -9,6 +9,8 @@ const MAX_IMAGE_BYTES := 1048576
 const FLIGHT_SECONDS := 1.5
 
 var _generation := 0
+## The phase of the wait, after the caption's title ("Loading the world: textures").
+var _step := ""
 var _bar: Control
 var _caption: Label
 var _request: HTTPRequest
@@ -56,7 +58,15 @@ func _notification(what: int) -> void:
 
 func _update_caption() -> void:
 	if is_instance_valid(_caption):
-		_caption.text = tr("Loading the world")
+		_caption.text = tr("Loading the world") + ("" if _step.is_empty() else ": " + tr(_step))
+
+## Names the phase the bar waits on ("terrain", "environment", "city", "textures", "character"):
+## the caption reads "Loading the world: textures".
+func show_step(text: String) -> void:
+	if text == _step:
+		return
+	_step = text
+	_update_caption()
 
 ## A new wait begins: the bar may be shown again, even if the last one was finished.
 func begin() -> void:

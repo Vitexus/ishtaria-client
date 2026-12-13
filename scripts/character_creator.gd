@@ -210,11 +210,11 @@ func lock_character(fixed: String) -> void:
 	if not _locked.is_empty():
 		set_selection(_locked)
 
-func show_setup(nickname: String, selected: String, create := true, remembered := "") -> void:
+func show_setup(nickname: String, selected: String, create := true, remembered := "", remember := true) -> void:
 	nickname_input.text = nickname
 	password_input.clear()
 	password_input.text = remembered
-	remember_check.button_pressed = not remembered.is_empty()
+	remember_check.button_pressed = remember or not remembered.is_empty()
 	mode.current_tab = 0 if create else 1
 	if not _locked.is_empty():
 		selected = _locked
