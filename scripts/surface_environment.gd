@@ -2644,13 +2644,28 @@ func _update_patch_water() -> void:
 		bytes.resize(grid.size())
 		for pixel in grid.size():
 			bytes[pixel] = 255 if grid[pixel] > -32768.0 else 0
-		masks.append(ImageTexture.create_from_image(Image.create_from_data(int(patch.width), int(patch.height), false, Image.FORMAT_R8, bytes)))
+		var image := Image.create_from_data(int(patch.width), int(patch.height), false, Image.FORMAT_R8, bytes)
+		if image == null:
+			continue
+		var texture := ImageTexture.create_from_image(image)
+		if texture == null:
+			continue
+		masks.append(texture)
 		axes_x.append(Vector3(patch.axes[0][0], patch.axes[0][1], patch.axes[0][2]))
 		axes_z.append(Vector3(patch.axes[1][0], patch.axes[1][1], patch.axes[1][2]))
 		rects.append(Vector4(patch.offset[0], patch.offset[1], patch.extent[0], patch.extent[1]))
 	land_material.set_shader_parameter("patch_count", masks.size())
 	if masks.is_empty():
 		return
+	# The shader declares fixed-size arrays (patch_water[4] in planet_surface.gdshader): pass every
+	# declared slot so no renderer code can index past the end of a shorter array. The shader's
+	# patch_count guard hides the extra slots.
+	var blank: Texture2D = ImageTexture.create_from_image(Image.create_empty(1, 1, false, Image.FORMAT_R8))
+	while masks.size() < 4:
+		masks.append(blank)
+		axes_x.append(Vector3.RIGHT)
+		axes_z.append(Vector3.BACK)
+		rects.append(Vector4.ZERO)
 	land_material.set_shader_parameter("patch_water", masks)
 	land_material.set_shader_parameter("patch_axis_x", axes_x)
 	land_material.set_shader_parameter("patch_axis_z", axes_z)
