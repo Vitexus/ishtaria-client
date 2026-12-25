@@ -46,6 +46,10 @@ const SWIM_SPEED_SCALE := 0.55
 const WALK_CLIP_PACE := 4.0
 ## How much faster than its own pace a walking clip may play.
 const MAX_WALK_SCALE := 3.5
+## Metres per second a datadisk's `Jog` clip is made for (the server's walking speed), and the speed from which it is played
+## instead of `Walk`: a walk sped up to that pace looks like scurrying.
+const JOG_CLIP_PACE := 4.0
+const JOG_FROM_M_S := 2.6
 ## Fallback when a datadisk Walk cannot be measured (same authored pace as story NPCs).
 const DISK_WALK_PACE := 1.0
 ## Share of a walking cycle a foot stands on the ground, and the poses sampled to find the stride.
@@ -93,6 +97,8 @@ var _animation: AnimationPlayer
 var _motion_until := 0
 var _last_position_ms := 0
 var _walk_speed := 1.0
+## The acknowledged ground speed, m/s.
+var _ground_speed := 0.0
 ## Metres per second the walking clip shows at its own speed. The pack characters' "walk" is their own Walk
 ## clip, and a datadisk's own model is measured when it is put on (see `_bind_animation`).
 var _walk_pace := WALK_CLIP_PACE
@@ -413,8 +419,9 @@ func apply_position(data: Variant, is_moving: bool) -> bool:
 	# restarts every few frames and looks like jerks of a few centimetres).
 	if is_moving:
 		if travelled > 0.0001:
+			_ground_speed = travelled / maxf((now - _last_position_ms) / 1000.0, 0.04)
 			_walk_speed = clampf(
-				travelled / maxf((now - _last_position_ms) / 1000.0, 0.04) / _walk_pace,
+				_ground_speed / _walk_pace,
 				0.35,
 				MAX_WALK_SCALE
 			)
@@ -775,12 +782,16 @@ func _play_animation(walking: bool) -> void:
 			_animation.play("swim", 0.2)
 		return
 	var action := "idle"
+	var pace := _walk_speed
 	if walking:
 		if running() and _has_clip("run"):
 			action = "run"
+		elif _has_clip("jog") and _ground_speed >= JOG_FROM_M_S and not swimming:
+			action = "jog"
+			pace = clampf(_ground_speed / JOG_CLIP_PACE, 0.75, 1.7)
 		else:
 			action = "walk"
-	_animation.speed_scale = (_walk_speed if walking else 1.0) * (SWIM_SPEED_SCALE if swimming else 1.0)
+	_animation.speed_scale = (pace if walking else 1.0) * (SWIM_SPEED_SCALE if swimming else 1.0)
 	if _animation.current_animation != action:
 		_animation.play(action, 0.15)
 

@@ -160,8 +160,14 @@ func _set_walking(player: Dictionary, walking: bool) -> void:
 		return
 	player.walking = walking
 	var animation: AnimationPlayer = player.animation
-	if is_instance_valid(animation) and animation.has_animation("walk" if walking else "idle"):
-		animation.play("walk" if walking else "idle", 0.15)
+	if not is_instance_valid(animation):
+		return
+	# Players move at the pace a datadisk's `Jog` is made for.
+	var clip := "idle"
+	if walking:
+		clip = "jog" if animation.has_animation("jog") else "walk"
+	if animation.has_animation(clip):
+		animation.play(clip, 0.15)
 
 func _remove(name: String) -> void:
 	if not _players.has(name):

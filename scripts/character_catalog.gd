@@ -43,6 +43,7 @@ const DISK_CLIPS := {
 	"idle": "Idle",
 	"walk": "Walk",
 	"run": "Run",
+	"jog": "Jog",
 	"jump": "Jump",
 	"sit": "Sit",
 	"sit2": "Sit2",
