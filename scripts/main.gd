@@ -1038,6 +1038,8 @@ func _on_player_profile(profile: Dictionary) -> void:
 	_character_panel.set_profile(_player_profile)
 	_environment.auth_token = _session.token()
 	_controls.set_sitting(profile.get("sitting") == true)
+	var in_hand: Variant = profile.get("equipment", {}).get("hand")
+	_controls.set_held(in_hand if in_hand is String else "")
 	_story.player_name = str(profile.get("username", ""))
 	_remember_position(profile.get("position"))
 	# Story teleport / quest checkpoint: snap the avatar when the server moved us far.
@@ -2209,6 +2211,9 @@ func _harvest_nearby() -> void:
 	if target.harvest.kind == "rock" and not _hand_is_pickaxe() and not _mines_by_hand(target):
 		_session.sit(target.id)
 		return
+	_controls.face(target.coordinates)
+	if _player_profile.get("equipment", {}).get("hand") is String:
+		_controls.swing()
 	_session.harvest(target.id)
 
 ## The rock the character sits on, for the seated pose (see `character_controls.gd`).
@@ -2606,7 +2611,13 @@ func _on_harvested(reply: Dictionary) -> void:
 	else:
 		_toast.show_toast(tr("Hit %s / %s") % [int(reply.hits), int(reply.hits_required)] + _xp_text(reply) + wear_note, 1.2)
 		if not broke:
-			_audio.play(_tool_sound(str(reply.get("tool", ""))))
+			var sound := _tool_sound(str(reply.get("tool", "")))
+			# The answer usually beats the arm: the blow is heard when the tool lands.
+			var delay: float = _controls.impact_delay()
+			if delay > 0.0:
+				get_tree().create_timer(delay).timeout.connect(func() -> void: _audio.play(sound))
+			else:
+				_audio.play(sound)
 
 ## A blow against a story NPC: red health bar, lasting hostility, optional counter-blow.
 func _on_npc_struck(reply: Dictionary) -> void:

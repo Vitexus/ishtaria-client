@@ -430,6 +430,15 @@ Server controls hide during an authenticated approach to leave the planet visibl
 The Kenney gear icon in the HUD toggles them without reconnecting or cancelling
 the approach; open it to change server or sign out.
 
+### Tools In Hand
+
+The tool or weapon the server reports in the character's hand is drawn there
+(`scripts/held_item.gd`) and swung in code on any rig, without a clip of its
+own: a side chop for axes, an overhead blow for pickaxes and blades. Harvesting
+with `E` or the left button turns the character to the target, and the sound of
+a hit is heard when the blow lands. It is put away while swimming, rowing or
+sitting. Other players' tools are not drawn (the server does not send them).
+
 ### Inventory And Memorials
 
 Inventory (I) shows the server-owned capacity, exact stacks and food calories.

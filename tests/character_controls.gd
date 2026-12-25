@@ -181,6 +181,26 @@ func _run() -> void:
 	check(not controls.apply_position({"x":6372001.17,"y":0.0,"z":0.0,"sequence":"4","airborne":"true"}, true), "Malformed airborne state is rejected")
 	controls.release_mouse()
 	check(not controls.jump_pending, "Releasing input cancels an unsent jump")
+	var holder := preload("res://scripts/character_controls.gd").new()
+	holder.settings_path = path
+	root.add_child(holder)
+	var held_catalog := preload("res://scripts/character_catalog.gd")
+	for character: String in ["protagonists/skaterMaleA", "retro/humanMaleA", "quaternius/adventurer"]:
+		holder.avatar = held_catalog.create_model(character)
+		holder.add_child(holder.avatar)
+		holder._character = character
+		holder._held_id = ""
+		holder._bind_animation()
+		holder.set_held("axe")
+		check(holder.held_item() != null and holder.held_item().is_shown(), "%s holds the equipped axe" % character)
+		holder.swing()
+		check(holder.held_item().swinging() and holder.impact_delay() > 0.0, "%s swings the axe, which lands later" % character)
+		holder.set_held("")
+		check(holder.held_item() == null and holder.avatar.find_children("HeldItem", "", true, false).is_empty(), "%s puts the unequipped axe away" % character)
+		holder.set_held("bread")
+		check(holder.held_item() == null, "Food is not drawn in the hand")
+		holder.avatar.free()
+	holder.queue_free()
 	controls.queue_free()
 	await process_frame
 	await process_frame

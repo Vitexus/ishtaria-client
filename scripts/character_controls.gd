@@ -136,6 +136,10 @@ var _glow_until := 0
 var _swinging := false
 var _combat_until := 0
 var _strike_index := 0
+const HELD_ITEM := preload("res://scripts/held_item.gd")
+## The item in the right hand (server's `equipment.hand`; empty: nothing) and its node on the avatar.
+var _held_id := ""
+var _held: Node
 var _glow_total := 1.0
 var _glow_surfaces: Array[Dictionary] = []
 
@@ -438,6 +442,9 @@ func apply_position(data: Variant, is_moving: bool) -> bool:
 func swing(kind := "") -> void:
 	if not is_instance_valid(avatar) or _swinging:
 		return
+	if kind.is_empty() and is_instance_valid(_held) and _held.is_shown():
+		_held.swing()
+		return
 	var clip := kind
 	if clip.is_empty():
 		clip = _next_strike_clip()
@@ -454,6 +461,44 @@ func swing(kind := "") -> void:
 		if is_instance_valid(avatar):
 			avatar.scale = rest
 	)
+
+## What the character holds in its right hand; drawn on the avatar, and swung by `swing`.
+func set_held(item_id: String) -> void:
+	if item_id == _held_id:
+		return
+	_held_id = item_id
+	_draw_held()
+
+func _draw_held() -> void:
+	_held = null
+	if not is_instance_valid(avatar) or not is_instance_valid(_animation):
+		return
+	# The grip is measured against the standing pose.
+	if _animation.has_animation("idle"):
+		_animation.play("idle")
+		_animation.advance(0.0)
+	_held = HELD_ITEM.hold(avatar, _held_id, preload("res://scripts/character_catalog.gd").body_scale(_character))
+
+## The held tool, or null with empty hands or a model without a right hand.
+func held_item() -> Node:
+	return _held if is_instance_valid(_held) else null
+
+## Seconds until the swing under way lands, so that its sound comes with the blow.
+func impact_delay() -> float:
+	return _held.impact_delay() if is_instance_valid(_held) else 0.0
+
+## Turns the standing character toward a point in the world, in metres.
+func face(point_metres: Array) -> void:
+	if not is_instance_valid(avatar) or direction == Vector3.ZERO:
+		return
+	var from: Array = avatar_metres()
+	if from.size() < 3:
+		return
+	var toward := Vector3(point_metres[0] - from[0], point_metres[1] - from[1], point_metres[2] - from[2])
+	toward -= direction * toward.dot(direction)
+	if toward.length() < 0.05:
+		return
+	avatar.basis = Basis.looking_at(-toward.normalized(), direction).scaled(Vector3.ONE * 0.001)
 
 ## True when the disk model has at least one strike clip (bare-handed wildlife blows).
 func has_combat_clips() -> bool:
@@ -542,6 +587,8 @@ func _wants_walk() -> bool:
 func _process(delta: float) -> void:
 	_ease_lifted_view(delta)
 	_update_glow()
+	if is_instance_valid(_held):
+		_held.set_shown(not (swimming or aboard or sitting or _dying))
 	if active and is_instance_valid(avatar):
 		if sitting and _seat_avatar():
 			_play_animation(false)
@@ -709,6 +756,10 @@ func set_sitting(value: bool) -> void:
 ## ground the body covers. Played at this pace the feet keep their place on the ground; played as
 ## a pack run at 4 m/s, a real walk made short incomplete steps while the figure slid along.
 func _bind_animation() -> void:
+	_bind_clips()
+	_draw_held()
+
+func _bind_clips() -> void:
 	_animation = avatar.get_node_or_null("CharacterAnimation")
 	_walk_pace = DISK_WALK_PACE
 	if not is_instance_valid(_animation):
