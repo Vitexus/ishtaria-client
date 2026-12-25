@@ -439,6 +439,12 @@ with `E` or the left button turns the character to the target, and the sound of
 a hit is heard when the blow lands. It is put away while swimming, rowing or
 sitting. Other players' tools are not drawn (the server does not send them).
 
+A model without finger bones may bring its right hand already closed, as the
+morph target `grip_R`, with the handle's place in the extras of the same node
+(`at`, `axis`, in the mesh's space). The client then closes the hand while the
+item is shown, runs the handle along that axis and draws it thinner. The
+Gilgamesh hunter has one; other characters keep their hand as it is.
+
 ### Inventory And Memorials
 
 Inventory (I) shows the server-owned capacity, exact stacks and food calories.

@@ -35,6 +35,11 @@ const ITEMS := {
 }
 const TINTS := {"stone_axe": Color("9b9ca0"), "stone_pickaxe": Color("9b9ca0"), "fishing_rod": Color("c49a63")}
 const UNITS_PER_METRE := 2.09
+## A model without finger bones may bring its right hand already closed as this morph target, with the
+## handle's axis (mesh space) in the glTF extras of the same node.
+const GRIP := "grip_R"
+## The kits' handles are stout: inside a closed fist they are drawn thinner.
+const FIST_THICKNESS := 0.65
 ## One swing takes about as long as the server's cooldown between blows (`etc/resources.json`).
 const SWING_S := 0.7
 const IMPACT := 0.55
@@ -55,6 +60,8 @@ const SWINGS := {
 var item_id := ""
 var _model: Node3D
 var _attachment: BoneAttachment3D
+## The mesh whose hand closes round the handle, if the model has one.
+var _fist: MeshInstance3D
 var _bones := {}
 ## The hand's pose seen from the tool's grip, so a wanted tool direction can be turned into a wrist pose.
 var _grip_basis := Basis.IDENTITY
@@ -70,6 +77,10 @@ static func hold(model: Node3D, id: String, body_scale := 1.0) -> Node:
 	if skeletons.is_empty():
 		return null
 	var skeleton := skeletons[0] as Skeleton3D
+	for mesh: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		var shape := mesh.find_blend_shape_by_name(GRIP)
+		if shape >= 0:
+			mesh.set_blend_shape_value(shape, 0.0)
 	for old in skeleton.get_children():
 		if old.has_meta("held_item"):
 			skeleton.remove_child(old)
@@ -134,10 +145,19 @@ func _setup(model: Node3D, skeleton: Skeleton3D, id: String, body_scale: float) 
 	var basis := _tool_basis(handle, edge)
 	var palm := hand.origin + (hand.origin - elbow).normalized() * 0.07 * units
 	var scale: float = float(spec[1]) * units / box.size.y
+
+	var thickness := 1.0
+	var fist := _find_fist(model, skeleton, _bones.hand)
+	if not fist.is_empty():
+		_fist = fist.mesh
+		thickness = FIST_THICKNESS
+		basis = _tool_basis(hand.basis * (fist.axis as Vector3), edge)
+		palm = hand * (fist.at as Vector3)
 	# The models stand along +Y; the edge is on the side that reaches farther from the handle.
 	var turn := Basis.IDENTITY if box.end.x >= -box.position.x else Basis(Vector3.UP, PI)
 	var grip_point := Vector3(0.0, box.position.y + box.size.y * float(spec[2]), 0.0)
-	var placed := Transform3D(basis * turn.scaled(Vector3.ONE * scale), palm) * Transform3D(Basis.IDENTITY, -grip_point)
+	var placed := Transform3D(basis * turn.scaled(Vector3(thickness, 1.0, thickness) * scale), palm) \
+		* Transform3D(Basis.IDENTITY, -grip_point)
 	_grip_basis = basis.inverse() * hand.basis.orthonormalized()
 
 	_attachment = BoneAttachment3D.new()
@@ -147,7 +167,35 @@ func _setup(model: Node3D, skeleton: Skeleton3D, id: String, body_scale: float) 
 	_attachment.bone_name = skeleton.get_bone_name(_bones.hand)
 	item.transform = hand.affine_inverse() * placed
 	_attachment.add_child(item)
+	_close_fist(true)
 	return true
+
+## The closing hand of `model` and the handle's axis in the hand bone's space, or nothing.
+static func _find_fist(model: Node3D, skeleton: Skeleton3D, hand: int) -> Dictionary:
+	for mesh: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		if mesh.find_blend_shape_by_name(GRIP) < 0 or mesh.skin == null:
+			continue
+		var extras: Variant = mesh.get_meta("extras", {})
+		var grip: Variant = (extras as Dictionary).get(GRIP) if extras is Dictionary else null
+		if not (grip is Dictionary and _is_vector(grip.get("at")) and _is_vector(grip.get("axis"))):
+			continue
+		for index in mesh.skin.get_bind_count():
+			var bone := mesh.skin.get_bind_bone(index)
+			if bone < 0:
+				bone = skeleton.find_bone(mesh.skin.get_bind_name(index))
+			if bone == hand:
+				var bind := mesh.skin.get_bind_pose(index)
+				var at := Vector3(grip.at[0], grip.at[1], grip.at[2])
+				var axis := Vector3(grip.axis[0], grip.axis[1], grip.axis[2])
+				return {"mesh": mesh, "at": bind * at, "axis": (bind.basis * axis).normalized()}
+	return {}
+
+static func _is_vector(value: Variant) -> bool:
+	return value is Array and value.size() == 3 and value.all(func(v: Variant) -> bool: return v is float or v is int)
+
+func _close_fist(closed: bool) -> void:
+	if is_instance_valid(_fist):
+		_fist.set_blend_shape_value(_fist.find_blend_shape_by_name(GRIP), 1.0 if closed else 0.0)
 
 ## Columns: the edge's direction (+X), the handle's (+Y), and the flat of the blade.
 static func _tool_basis(handle: Vector3, edge: Vector3) -> Basis:
@@ -182,6 +230,7 @@ static func _tint(node: Node, color: Color) -> void:
 func set_shown(value: bool) -> void:
 	if is_instance_valid(_attachment):
 		_attachment.visible = value
+		_close_fist(value)
 
 func is_shown() -> bool:
 	return is_instance_valid(_attachment) and _attachment.visible
