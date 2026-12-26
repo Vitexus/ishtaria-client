@@ -208,7 +208,9 @@ properties([
         blockLevel: 'GLOBAL',
         scanQueueFor: 'ALL',
         blockingJobs: 'RebulidDEBRepoByAnsible'
-    )
+    ),
+    // Forgejo sends no webhook to Jenkins, so ask it for new commits.
+    pipelineTriggers([pollSCM('H/5 * * * *')])
 ])
 
 def scmVars = [:]
