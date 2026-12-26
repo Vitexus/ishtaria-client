@@ -37,6 +37,14 @@ func _run() -> void:
 	_check(MAIN.default_server_url() == MAIN.DEFAULT_SERVER_URL, "a malformed address falls back to the local development server")
 	_write("")
 	_check(MAIN.default_server_url() == MAIN.DEFAULT_SERVER_URL, "an empty file falls back to the local development server")
+	# The ishtaria:// deep link of the web portal's Open the app button is another explicit source:
+	# `?server=` behaves like `--server=` and only http(s) addresses survive the normalization.
+	_check(MAIN.deep_link_server("ishtaria://play") == "", "a deep link without a server only opens the game")
+	_check(MAIN.deep_link_server("ishtaria://play?server=https%3A%2F%2Fworld.example%2Fapi") == "https://world.example/api", "the percent-encoded server of a deep link is decoded")
+	_check(MAIN.deep_link_server("ishtaria://play?server=https://world.example:7400") == "https://world.example:7400", "an unencoded server address is read as it is")
+	_check(MAIN.deep_link_server("ishtaria://play?server=https%3A%2F%2Fworld.example%2Fapi&lang=cs") == "https://world.example/api", "other parameters of a deep link are ignored")
+	_check(MAIN.deep_link_server("ishtaria://play?server=javascript%3Aalert%281%29") == "" and MAIN.deep_link_server("ishtaria://play?server=") == "", "a deep link cannot smuggle a non-http address")
+	_check(MAIN.deep_link_server("ishtaria://") == "" and MAIN.deep_link_server("--server=https://world.example") == "" and MAIN.deep_link_server("https://world.example") == "", "nothing but an ishtaria:// link is a deep link")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(MAIN.RELEASE_SERVER_FILE))
 	if had_file:
 		_write(kept)

@@ -4,6 +4,7 @@ ishtaria-client \- client of the Ishtaria virtual planet
 .SH SYNOPSIS
 .B ishtaria-client
 [\fB\-\-\fR \fB\-\-server=\fIURL\fR]
+[\fIishtaria://play\fR[\fB?server=\fIURL\fR]]
 .SH DESCRIPTION
 Godot 4 client of Ishtaria, a persistent, federated, Earth-sized virtual
 planet. Shows an orbiting planet preview, then approaches the server-owned
@@ -15,7 +16,11 @@ On startup the client connects to a world server. The server address is chosen
 in this order (highest priority first):
 .IP 1. 4
 The \fB\-\-server\fR user argument after \fB\-\-\fR, for example
-\fBishtaria-client \-\- \-\-server=https://world.example\fR.
+\fBishtaria-client \-\- \-\-server=https://world.example\fR, or the
+\fBishtaria://play?server=\fIURL\fR deep link a browser passes when the web
+portal's Open the app button starts the installed client (\fBishtaria://play\fR
+alone only opens the game). The address is percent-encoded in the link, as a
+browser encodes a query value; only http and https addresses are accepted.
 .IP 2. 4
 The \fBISHTARIA_SERVER_URL\fR environment variable (desktop).
 .IP 3. 4
@@ -61,6 +66,11 @@ Optional read-only server URL for the environment test.
 Path to a captured server movement trajectory replayed by the controls test.
 .SH FILES
 .TP
+.B /usr/share/applications/ishtaria-client.desktop
+Desktop entry of the package; registers the \fBishtaria://\fR URI scheme
+(\fBx-scheme-handler/ishtaria\fR), so browsers can start the installed client
+through \fBishtaria://\fR links.
+.TP
 .B user://client.cfg
 Saved server address, language, sound and player preferences. Passwords and
 session tokens are never written here.
@@ -74,6 +84,10 @@ Start connected to a remote world over HTTPS.
 .TP
 .B ISHTARIA_SERVER_URL=http://192.168.1.10:7400 ishtaria-client
 Start connected to a LAN server without changing the saved preference.
+.TP
+.B gio open 'ishtaria://play?server=https%3A%2F%2Fworld.example%2Fapi'
+Open the installed client on that world the way the web portal's Open the app
+button does.
 .SH SEE ALSO
 .BR ishtaria-admin (1),
 .BR ishtaria-server (1)

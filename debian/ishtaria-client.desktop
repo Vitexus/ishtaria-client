@@ -2,7 +2,8 @@
 Type=Application
 Name=Ishtaria
 Comment=Federated virtual planet
-Exec=ishtaria-client
+Exec=ishtaria-client %u
 Icon=ishtaria-client
 Terminal=false
 Categories=Game;Simulation;
+MimeType=x-scheme-handler/ishtaria;

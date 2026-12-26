@@ -636,7 +636,12 @@ func _ready() -> void:
 		)
 		if not page_server.is_empty() and not _normalize_server_url(page_server).is_empty():
 			_server_url = _normalize_server_url(page_server)
-	# An explicit command-line `--server=URL` (after `--`) wins over every other source.
+	# The `ishtaria://play?server=URL` deep link of the web portal's Open the app button is explicit too:
+	# it opens the portal's world whatever address is saved. A command-line `--server=URL` (after `--`)
+	# still wins over every other source.
+	var deep_link_url := server_url_from_deep_link()
+	if not deep_link_url.is_empty():
+		_server_url = deep_link_url
 	var argument_url := server_url_from_arguments()
 	if not argument_url.is_empty():
 		_server_url = argument_url
@@ -1212,6 +1217,33 @@ static func server_url_from_arguments() -> String:
 		index += 1
 		continue
 		index += 1
+	return ""
+
+## The `ishtaria://` deep link a browser passes to the installed client through the OS (the Open the app
+## button of the web portal): `ishtaria://play` only starts the game, `ishtaria://play?server=<URL>`
+## (the address percent-encoded the way browsers encode a query value) opens that world, like `--server=URL`.
+## Only http(s) addresses survive `_normalize_server_url`, like every other source.
+static func deep_link_server(link: String) -> String:
+	if not link.begins_with("ishtaria://"):
+		return ""
+	var query := link.get_slice("?", 1)
+	if query.is_empty():
+		return ""
+	for pair in query.split("&"):
+		if not pair.begins_with("server="):
+			continue
+		var address := pair.trim_prefix("server=").uri_decode()
+		if not address.is_empty():
+			return _normalize_server_url(address)
+	return ""
+
+## The deep link arrives as a plain positional argument (xdg-open and browsers append the URL, not
+## after `--`), so every command-line argument is offered to [method deep_link_server].
+static func server_url_from_deep_link() -> String:
+	for argument in OS.get_cmdline_args():
+		var address := deep_link_server(argument)
+		if not address.is_empty():
+			return address
 	return ""
 
 ## The server address the page of the web client asks for (`?server=`): an absolute address as it is, a path (`/server`) on the origin

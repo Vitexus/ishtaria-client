@@ -134,6 +134,16 @@ ishtaria-client -- --server https://world.example
 Pass the argument after `--` so the Godot engine does not interpret it. See
 `ishtaria-client(1)` for the full list of environment variables.
 
+The web portal's **Open the app** button starts the installed client through the
+`ishtaria://` URI scheme (registered by `/usr/share/applications/ishtaria-client.desktop`):
+
+```sh
+gio open 'ishtaria://play?server=https%3A%2F%2Fworld.example%2Fapi'
+```
+
+`ishtaria://play` alone just opens the game with the saved or default server;
+`?server=` is the same explicit address as `--server=URL`.
+
 The client requests `/world` and refreshes the identity every five seconds,
 retrying failed connections. Disconnect cancels pending requests and retries;
 responses from a previous connection cannot replace the current state. Invalid
