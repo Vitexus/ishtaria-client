@@ -157,8 +157,8 @@ func _lush_at(point: Vector3, field: Dictionary) -> float:
 		return 0.0
 	var radius_km: float = field.radius_km
 	var segments: int = field.segments
-	var column := int(round((point.dot(field.tangent) * surface.RADIUS / radius_km * 0.5 + 0.5) * segments))
-	var row := int(round((point.dot(field.forward) * surface.RADIUS / radius_km * 0.5 + 0.5) * segments))
+	var column := int(round(surface.grid_index(point.dot(field.tangent) * surface.RADIUS, segments, radius_km)))
+	var row := int(round(surface.grid_index(point.dot(field.forward) * surface.RADIUS, segments, radius_km)))
 	if column < 0 or row < 0 or column > segments or row > segments:
 		return 0.0
 	return (field.colors as PackedColorArray)[row * (segments + 1) + column].r

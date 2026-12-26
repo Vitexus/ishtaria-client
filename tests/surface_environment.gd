@@ -166,13 +166,25 @@ func _test_river_clipping(surface: Node3D) -> void:
 	var pieces: Array = surface._river_pieces(start, end, true)
 	_check(pieces.size() == 2 and float(pieces[0][0]) == 0.0 and absf(float(pieces[-1][1]) - 1.0) < 0.000001, "The river is drawn up to the patch edge on both sides")
 	_check(absf(float(pieces[0][1]) - float(piece[0])) < 0.000001 and absf(float(pieces[1][0]) - float(piece[1])) < 0.000001, "The river's pieces meet the patch exactly")
-	_check(surface._river_pieces(start, end, false).size() == 1, "The base planet's rivers are not clipped")
+	_check(surface._river_pieces(start, end, false) == pieces, "A coarse river is cut at the patch edge too")
 	var inner_start := (middle - across * 0.00002).normalized()
 	var inner_end := (middle + across * 0.00002).normalized()
 	_check(surface._river_pieces(inner_start, inner_end, true).is_empty(), "A river under the patch draws nothing")
 	patch["clear_url"] = ""
 	surface._terrain_patches = [patch]
-	_check(surface._river_pieces(start, end, true).size() == 1, "A plain patch lets the river through, as the server does")
+	_check(surface._river_pieces(start, end, true).size() == 1, "A plain patch lets the canal through, as the server does")
+	_check(surface._river_pieces(start, end, false).size() == 2, "A plain patch still replaces the ground of a coarse river")
+	# A built canal is carved inside a patch with streets of its own; a natural river is not.
+	patch["clear_url"] = "res://clear.png"
+	surface._terrain_patches = [patch]
+	var course := []
+	for unit: Vector3 in [start, end]:
+		course.append([rad_to_deg(asin(unit.y)), rad_to_deg(atan2(-unit.z, unit.x)), 8.0])
+	surface.set_disk_rivers([{"id": "test:river", "points": course}])
+	_check(surface._patch_carve_m(point) == 0.0, "A natural river does not cut a city's streets")
+	surface.set_disk_rivers([{"id": "test:canal", "points": course, "bed_m": 1.5}])
+	_check(absf(surface._patch_carve_m(point) - 1.5) < 0.01, "A built canal is carved to its own depth inside a city")
+	surface.set_disk_rivers([])
 	surface._terrain_patches = saved
 
 ## Grass is decorative and deterministic: the same place grows the same tufts, only grassy ground grows any.
@@ -202,7 +214,17 @@ func _test_dev_stream(surface: Node3D) -> void:
 	_check(not surface._objects_needed(Vector3(cos(half), sin(half), 0.0)), "Half the distance does not fetch the scenery again")
 	var twice: float = surface.DEV_OBJECTS_KM * 2.0 / surface.RADIUS
 	_check(surface._objects_needed(Vector3(cos(twice), sin(twice), 0.0)), "Beyond the distance the scenery is fetched again")
+	var walked: float = surface.WALK_OBJECTS_KM * 1.5 / surface.RADIUS
+	_check(surface._objects_needed(Vector3(cos(walked), sin(walked), 0.0), surface.WALK_OBJECTS_KM), "A walker gets the scenery again long before the flight would")
+	_check(surface.WALK_OBJECTS_KM <= 0.1, "A walker never leaves the 230 m the server sends working objects for")
 	surface._streamed_objects = Vector3.ZERO
+	# The workers report through a callable that has the part bound to it.
+	surface._detail_grass_total = 0
+	surface._detail_grass_done = 0
+	surface._detail_water_total = 0
+	surface._detail_note.bind(1).call(40, 0)
+	surface._detail_note.bind(1).call(0, 1)
+	_check(surface._detail_grass_total == 40 and surface._detail_grass_done == 1 and surface._detail_water_total == 0, "The grass workers' work is counted as grass")
 
 ## [tufts, checksum of every transform] of the grass under the region.
 func _grass_signature(surface: Node3D) -> Array:
@@ -386,6 +408,14 @@ func _run() -> void:
 	var city_vertices: PackedVector3Array = surface.detail.get_child(0).mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	_check(surface._detail_radius > surface.DETAIL_RADIUS + 0.5 and surface._detail_radius <= surface.DETAIL_RADIUS_MAX, "A landscape patch widens the detail disk toward the settlement")
 	_check(city_vertices.size() == (surface._detail_segments + 1) * (surface._detail_segments + 1), "A widened disk keeps a shared-vertex grid scaled to its radius")
+	var segments: int = surface._detail_segments
+	var radius: float = surface._detail_radius
+	var middle := segments / 2
+	_check((surface.grid_km(middle + 1, segments, radius) - surface.grid_km(middle, segments, radius)) * 1000.0 < 4.6, "A wide disk is still dense at its centre, so narrow canals are drawn")
+	var back := true
+	for line in [0, 1, middle - 7, middle, middle + 3, segments]:
+		back = back and absf(surface.grid_index(surface.grid_km(line, segments, radius), segments, radius) - line) < 0.01
+	_check(back and is_equal_approx(surface.grid_km(segments, segments, radius), radius), "The uneven grid reaches the rim and finds its own lines again")
 	surface._terrain_patches = []
 	surface.show_region(Vector3.FORWARD)
 	_check(surface.detail.top_level and surface.detail.get_child(0).material_override.get_shader_parameter("is_detail"), "Detail uses local coordinates without a second planet-scale transform")

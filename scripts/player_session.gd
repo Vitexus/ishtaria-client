@@ -29,6 +29,7 @@ signal portal_closed
 
 const CATALOG := preload("res://scripts/character_catalog.gd")
 ## After this many lost moves in a row the player is told once; walking keeps retrying.
+const MOVE_CHANNEL := preload("res://scripts/move_channel.gd")
 const MOVE_FAILURE_NOTICE := 5
 var server_url := ""
 var busy := false
@@ -36,7 +37,7 @@ var _token := ""
 var _generation := 0
 var _request: HTTPRequest
 var _timer: Timer
-var _move_request: HTTPRequest
+var _moves := MOVE_CHANNEL.new()
 var _move_sequence := 0
 var _movement_available := true
 ## Consecutive move requests lost to timeouts, rate limits or server errors.
@@ -47,6 +48,7 @@ func _ready() -> void:
 	_timer.wait_time = 10.0
 	_timer.timeout.connect(refresh)
 	add_child(_timer)
+	add_child(_moves)
 
 func token() -> String:
 	return _token
@@ -57,10 +59,7 @@ func configure(url: String) -> void:
 		_request.cancel_request()
 		_request.queue_free()
 	_request = null
-	if is_instance_valid(_move_request):
-		_move_request.cancel_request()
-		_move_request.queue_free()
-	_move_request = null
+	_moves.cancel()
 	_move_sequence = 0
 	_movement_available = true
 	_move_failures = 0
@@ -492,30 +491,17 @@ func _set_busy(value: bool) -> void:
 	busy_changed.emit(value)
 
 func move(direction: Vector3, jump: bool = false, run: bool = false) -> bool:
-	if busy or _token.is_empty() or is_instance_valid(_move_request) or not _movement_available:
+	if busy or _token.is_empty() or _moves.pending or not _movement_available:
 		return false
 	if _move_sequence == 9223372036854775807:
 		return false
 	_move_sequence += 1
-	var request := HTTPRequest.new()
-	request.timeout = 2.0
-	request.max_redirects = 0
-	request.body_size_limit = 2048
-	request.request_completed.connect(_move_received.bind(_generation, request))
-	add_child(request)
-	_move_request = request
 	var body := JSON.stringify({"direction": [direction.x, direction.y, direction.z], "sequence": str(_move_sequence), "jump": jump, "run": run})
-	if request.request(server_url + "/players/me/move", PackedStringArray(["Content-Type: application/json", "Authorization: Bearer " + _token]), HTTPClient.METHOD_POST, body) != OK:
-		_move_request = null
-		request.queue_free()
-		return false
-	return true
+	return _moves.post(server_url + "/players/me/move", PackedStringArray(["Content-Type: application/json", "Authorization: Bearer " + _token]), body, _move_received.bind(_generation))
 
-func _move_received(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, generation: int, request: HTTPRequest) -> void:
+func _move_received(result: int, code: int, body: PackedByteArray, generation: int) -> void:
 	if generation != _generation:
 		return
-	_move_request = null
-	request.queue_free()
 	if code == 401 or code == 410:
 		configure(server_url)
 		var notice: Variant = JSON.parse_string(body.get_string_from_utf8())
@@ -767,7 +753,6 @@ func _received(result: int, code: int, _headers: PackedStringArray, body: Packed
 		_timer.start()
 
 func _exit_tree() -> void:
-	if is_instance_valid(_move_request):
-		_move_request.cancel_request()
+	_moves.cancel()
 	if is_instance_valid(_request):
 		_request.cancel_request()

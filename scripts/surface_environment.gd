@@ -32,10 +32,16 @@ const DETAIL_EDGE_FEATHER := 0.08
 const DETAIL_SEGMENTS := 128
 ## Upper bound when the disk grows with a patch (keeps rebuild cost bounded).
 const DETAIL_SEGMENTS_MAX := 192
+## Spacing of the disk's vertices around its centre (m). The grid is dense where the player stands and wider towards
+## the rim, so a canal a few metres wide is not lost between two vertices of a city's 2.4 km disk (25 m if uniform).
+const DETAIL_SPACING_M := 3.5
 ## How far the developer flight must move before the scenery around it is fetched again (km):
 ## the ground follows every hundred metres, but a city is large and clearing and rebuilding it
 ## at the spool's top speed would only flicker.
 const DEV_OBJECTS_KM := 0.3
+## The same for a character on foot or in a boat. The server sends the objects that can be worked, sat on or collided with
+## only for some 230 m around the point asked for, so they are fetched again well before the character gets there.
+const WALK_OBJECTS_KM := 0.1
 const MEMORIALS := preload("res://scripts/survival_panel.gd")
 const CHARACTERS := preload("res://scripts/character_catalog.gd")
 const FACE := preload("res://scripts/character_face.gd")
@@ -254,11 +260,20 @@ var _detail_grass_done := 0
 var _detail_grass_total := 0
 var _detail_water_done := 0
 var _detail_water_total := 0
+## How many bands have said how much work they have, of the grass and of the water picture.
+var _detail_grass_bands := 0
+var _detail_water_bands := 0
 var _detail_parts := 1
 var _detail_mutex := Mutex.new()
 ## Landscape rasters being decoded on workers (their tasks, and how many have not reported back yet).
 var _decode_tasks: Array = []
 var _decoding := 0
+## A detail disk that waits for the rest of the landscape patches' files (see `_build_detail`).
+var _detail_deferred := false
+## Patch files asked for in the current wait, and the rows decoded of them (counted under the mutex).
+var _patch_files := 0
+var _decode_done := 0
+var _decode_total := 0
 var _detail_rows_total := 1
 var _detail_tasks: Array = []
 var _detail_anchor: Array = []
@@ -277,18 +292,35 @@ func _exit_tree() -> void:
 
 ## Whether the local detail disk, or a landscape patch it is built from, is still on its way.
 func is_detail_pending() -> bool:
-	return _detail_pending or _decoding > 0 or not _terrain_requests.is_empty()
+	return _detail_pending or _detail_deferred or _decoding > 0 or not _terrain_requests.is_empty()
 
-## How far the detail disk is (0 to 1); 1 when none is being computed. The worker counts rows, the rest of its work
-## (grass, water image) is the last few per cent.
+## How far the files of the landscape patches are (0 to 1): downloaded and decoded; 1 when none is awaited.
+func patch_fraction() -> float:
+	var waiting := _terrain_requests.size() + _decoding
+	if waiting == 0 or _patch_files == 0:
+		return 1.0
+	_detail_mutex.lock()
+	var decoded := float(_decode_done) / float(maxi(_decode_total, 1))
+	_detail_mutex.unlock()
+	return clampf((float(_patch_files - waiting) + float(_decoding) * decoded) / float(_patch_files), 0.0, 1.0)
+
+## Changes whenever the detail disk is computed anew.
+func detail_generation() -> int:
+	return _detail_generation
+
+## How far the detail disk is (0 to 1); 1 when none is being computed, 0 while it waits for the patches. The worker
+## counts rows, grass cell columns and rows of the water picture.
 func detail_fraction() -> float:
 	if not _detail_pending:
-		return 0.0 if (_decoding > 0 or not _terrain_requests.is_empty()) else 1.0
+		return 0.0 if (_detail_deferred or _decoding > 0 or not _terrain_requests.is_empty()) else 1.0
 	# What each part costs on one core: rows 3.6 s, grass 22 s, water 14 s; the last two are shared by `parts` workers.
 	_detail_mutex.lock()
-	# The totals grow as the bands start; until all have, the share is of what is known (the water bands start first).
+	# The totals grow as the bands start, so until all have, a share counts only for the bands that did (the first of
+	# them used to report the part as nearly done, and the bar then stood still).
 	var grass := float(_detail_grass_done) / float(maxi(_detail_grass_total, 1)) if _detail_grass_total > 0 else 0.0
 	var water := float(_detail_water_done) / float(maxi(_detail_water_total, 1)) if _detail_water_total > 0 else 0.0
+	grass *= minf(float(_detail_grass_bands) / float(maxi(_detail_parts, 1)), 1.0)
+	water *= minf(float(_detail_water_bands) / float(maxi(_detail_parts, 1)), 1.0)
 	_detail_mutex.unlock()
 	var rows := clampf(float(_detail_rows) / float(maxi(_detail_rows_total, 1)), 0.0, 1.0)
 	return 0.95 * (0.3 * rows + 0.45 * grass + 0.25 * water)
@@ -307,13 +339,16 @@ func _detail_workers() -> int:
 	return clampi(OS.get_processor_count() / 2, 1, 6)
 
 ## Worker: units of work (grass cell columns, rows of the water picture) found (`total`) and finished (`done`).
-func _detail_note(which: int, total: int, done: int) -> void:
+## `which` comes last: it is bound to the callable, and bound arguments follow the ones of the call.
+func _detail_note(total: int, done: int, which: int) -> void:
 	_detail_mutex.lock()
 	if which == 1:
 		_detail_grass_total += total
+		_detail_grass_bands += 1 if total > 0 else 0
 		_detail_grass_done += done
 	else:
 		_detail_water_total += total
+		_detail_water_bands += 1 if total > 0 else 0
 		_detail_water_done += done
 	_detail_mutex.unlock()
 
@@ -371,6 +406,9 @@ func _ready() -> void:
 	loot.top_level = true
 
 func _process(delta: float) -> void:
+	# The last awaited file may have failed, which builds nothing by itself.
+	if _detail_deferred and _terrain_requests.is_empty() and _decoding == 0:
+		_build_detail()
 	fill_structures()
 	_swim()
 	_wander(delta)
@@ -496,6 +534,8 @@ func apply_environment(data: Variant, expected_sha256: String, expected_seed: St
 
 func clear_world() -> void:
 	_stop_detail_work()
+	_detail_deferred = false
+	_patch_files = 0
 	_terrain_patches = []
 	_update_patch_water()
 	_river_segments.clear()
@@ -626,9 +666,8 @@ func elevation64(direction: Array) -> float:
 	if (not _river_segments.is_empty() or not _disk_segments.is_empty()) and not _terrain_covers(unit):
 		return (metres - _river_carve_m(unit)) / 1000.0
 	var patched := metres + _terrain_offset_m(unit, metres)
-	# A canal of the datadisk crosses a plain patch (the server's `patch_lets_rivers_through`).
-	if not _disk_segments.is_empty() and _terrain_lets_rivers_through(unit):
-		patched -= _disk_river_carve_m(unit)
+	if not _disk_segments.is_empty():
+		patched -= _patch_carve_m(unit)
 	return patched / 1000.0
 
 func environment_index(direction: Vector3) -> int:
@@ -668,9 +707,15 @@ const DISK_RIVERS_MAX := 6000
 const DISK_RIVER_POINTS_MAX := 200000
 ## Cells of the grid that files the segments of those rivers: a cube face in this many parts (about 5 km each).
 const DISK_RIVER_GRID := 2048
+## The same for built canals (rivers with a `bed_m`): cells about 80 m across, for the many short runs of a city.
+const DISK_CANAL_GRID := 131072
+const DISK_CANAL_BED_MIN_M := 0.8
+const DISK_CANAL_BED_MAX_M := 4.0
 var _disk_rivers_key := ""
 var _disk_segments: Array = []
 var _disk_river_cells: Dictionary = {}
+var _disk_canal_cells: Dictionary = {}
+var _disk_widest_canal_reach_m := 0.0
 ## A probe looks this far over a cell edge for a channel (the widest reach of any segment).
 var _disk_widest_reach_m := DISK_RIVER_WIDTH_MAX_M * DISK_RIVER_REACH_PER_WIDTH
 var _river_cells: Dictionary = {}
@@ -763,8 +808,10 @@ func set_disk_rivers(rivers: Variant) -> void:
 				units.append([cos(lat) * cos(lon), sin(lat), -cos(lat) * sin(lon)])
 				widths.append(float(width))
 			if valid:
-				lines.append({"points": units, "widths_m": widths})
-	var key := "%d:%d" % [lines.size(), total]
+				var bed: Variant = river.get("bed_m")
+				var built: bool = (bed is float or bed is int) and float(bed) >= DISK_CANAL_BED_MIN_M and float(bed) <= DISK_CANAL_BED_MAX_M
+				lines.append({"points": units, "widths_m": widths, "bed_m": float(bed) if built else 0.0})
+	var key := "%d:%d:%d" % [lines.size(), total, lines.filter(func(line: Dictionary) -> bool: return line.bed_m > 0.0).size()]
 	if lines.size() > 0:
 		key += ":%s" % [lines[0].points[0]]
 	if key == _disk_rivers_key:
@@ -773,69 +820,92 @@ func set_disk_rivers(rivers: Variant) -> void:
 	_disk_rivers = lines
 	_disk_segments.clear()
 	_disk_river_cells.clear()
+	_disk_canal_cells.clear()
+	_disk_widest_reach_m = 0.0
+	_disk_widest_canal_reach_m = 0.0
 	for line: Dictionary in _disk_rivers:
 		var points: Array = line.points
 		var widths: Array = line.widths_m
+		var built: bool = line.bed_m > 0.0
+		var bed_m: float = line.bed_m if built else RIVER_BED_M
+		var grid := DISK_CANAL_GRID if built else DISK_RIVER_GRID
+		var cells: Dictionary = _disk_canal_cells if built else _disk_river_cells
+		var step_m := 20.0 if built else RIVER_INDEX_STEP_M * 0.5
 		for index in points.size() - 1:
 			var from: Array = points[index]
 			var to: Array = points[index + 1]
 			var reach := (float(widths[index]) + float(widths[index + 1])) / 2.0 * DISK_RIVER_REACH_PER_WIDTH
 			var segment := _disk_segments.size()
+			if built:
+				_disk_widest_canal_reach_m = maxf(_disk_widest_canal_reach_m, reach)
+			else:
+				_disk_widest_reach_m = maxf(_disk_widest_reach_m, reach)
 			var chord := sqrt(pow(float(to[0]) - from[0], 2) + pow(float(to[1]) - from[1], 2) + pow(float(to[2]) - from[2], 2))
-			var samples := maxi(1, int(ceil(chord * RADIUS * 1000.0 / (RIVER_INDEX_STEP_M * 0.5))))
+			var samples := maxi(1, int(ceil(chord * RADIUS * 1000.0 / step_m)))
 			for step in samples + 1:
 				var t := float(step) / samples
-				var bucket := _river_bucket(_unit64([lerpf(from[0], to[0], t), lerpf(from[1], to[1], t), lerpf(from[2], to[2], t)]))
-				var listed: PackedInt32Array = _disk_river_cells.get(bucket, PackedInt32Array())
+				var bucket := _river_bucket(_unit64([lerpf(from[0], to[0], t), lerpf(from[1], to[1], t), lerpf(from[2], to[2], t)]), grid)
+				var listed: PackedInt32Array = cells.get(bucket, PackedInt32Array())
 				if listed.is_empty() or listed[listed.size() - 1] != segment:
 					listed.append(segment)
-					_disk_river_cells[bucket] = listed
-			_disk_segments.append([from, to, reach])
+					cells[bucket] = listed
+			_disk_segments.append([from, to, reach, bed_m, built])
 	if environment != null and not environment.is_empty():
 		_build_rivers()
 
-## The cell of the grid (about 5 km) that files the segments of the datadisk's rivers.
-func _river_bucket(direction: Array) -> int:
+## The cell of a grid over a cube face that files the segments of the datadisk's rivers or canals.
+func _river_bucket(direction: Array, grid: int) -> int:
 	var mapped := _coordinates64(direction)
-	var cell_h := mini(int(float(mapped[1]) * DISK_RIVER_GRID), DISK_RIVER_GRID - 1)
-	var cell_v := mini(int(float(mapped[2]) * DISK_RIVER_GRID), DISK_RIVER_GRID - 1)
-	return int(mapped[0]) * DISK_RIVER_GRID * DISK_RIVER_GRID + cell_v * DISK_RIVER_GRID + cell_h
+	var cell_h := mini(int(float(mapped[1]) * grid), grid - 1)
+	var cell_v := mini(int(float(mapped[2]) * grid), grid - 1)
+	return int(mapped[0]) * grid * grid + cell_v * grid + cell_h
 
-## Metres the datadisk's rivers carve into the ground in a unit direction (0 away from every river): the server's
-## `movement::disk_river_carve`.
-func _disk_river_carve_m(direction: Array) -> float:
-	if _disk_segments.is_empty():
-		return 0.0
+## The segments of one grid filed around a unit direction, as far as their widest channel reaches.
+func _disk_candidates(direction: Array, cells: Dictionary, grid: int, widest_m: float, found: Array) -> void:
+	if cells.is_empty():
+		return
 	var reference := [0.0, 1.0, 0.0] if absf(float(direction[1])) < 0.9 else [1.0, 0.0, 0.0]
 	var east := _unit64([reference[1] * direction[2] - reference[2] * direction[1], reference[2] * direction[0] - reference[0] * direction[2], reference[0] * direction[1] - reference[1] * direction[0]])
 	var north := [direction[1] * east[2] - direction[2] * east[1], direction[2] * east[0] - direction[0] * east[2], direction[0] * east[1] - direction[1] * east[0]]
-	var probe := _disk_widest_reach_m / (RADIUS * 1000.0)
-	var buckets := [_river_bucket(direction)]
+	var probe := widest_m / (RADIUS * 1000.0)
+	var buckets := [_river_bucket(direction, grid)]
 	for pair in [[east, 1.0], [east, -1.0], [north, 1.0], [north, -1.0]]:
 		var axis: Array = pair[0]
 		var sign: float = pair[1]
-		var bucket := _river_bucket(_unit64([float(direction[0]) + axis[0] * probe * sign, float(direction[1]) + axis[1] * probe * sign, float(direction[2]) + axis[2] * probe * sign]))
+		var bucket := _river_bucket(_unit64([float(direction[0]) + axis[0] * probe * sign, float(direction[1]) + axis[1] * probe * sign, float(direction[2]) + axis[2] * probe * sign]), grid)
 		if not buckets.has(bucket):
 			buckets.append(bucket)
-	var deepest := 0.0
 	for bucket: int in buckets:
-		for segment_index in _disk_river_cells.get(bucket, PackedInt32Array()):
-			var segment: Array = _disk_segments[segment_index]
-			var from: Array = segment[0]
-			var to: Array = segment[1]
-			var along := [float(to[0]) - from[0], float(to[1]) - from[1], float(to[2]) - from[2]]
-			var offset := [float(direction[0]) - from[0], float(direction[1]) - from[1], float(direction[2]) - from[2]]
-			var length_squared: float = along[0] * along[0] + along[1] * along[1] + along[2] * along[2]
-			if length_squared <= 0.0:
-				continue
-			var t := clampf((offset[0] * along[0] + offset[1] * along[1] + offset[2] * along[2]) / length_squared, 0.0, 1.0)
-			var nearest := _unit64([from[0] + along[0] * t, from[1] + along[1] * t, from[2] + along[2] * t])
-			var distance := sqrt(pow(float(direction[0]) - nearest[0], 2) + pow(float(direction[1]) - nearest[1], 2) + pow(float(direction[2]) - nearest[2], 2)) * RADIUS * 1000.0
-			var reach: float = segment[2]
-			if distance >= reach:
-				continue
-			var x := distance / reach
-			deepest = maxf(deepest, RIVER_BED_M * (1.0 - x * x * (3.0 - 2.0 * x)))
+		for segment_index: int in cells.get(bucket, PackedInt32Array()):
+			found.append(segment_index)
+
+## Metres the datadisk's rivers and canals carve into the ground in a unit direction (0 away from every one): the server's
+## `movement::disk_carve`. Without `natural` only the built canals count.
+func _disk_river_carve_m(direction: Array, natural: bool = true) -> float:
+	if _disk_segments.is_empty():
+		return 0.0
+	var found: Array = []
+	if natural:
+		_disk_candidates(direction, _disk_river_cells, DISK_RIVER_GRID, _disk_widest_reach_m, found)
+	_disk_candidates(direction, _disk_canal_cells, DISK_CANAL_GRID, _disk_widest_canal_reach_m, found)
+	var deepest := 0.0
+	for segment_index: int in found:
+		var segment: Array = _disk_segments[segment_index]
+		var from: Array = segment[0]
+		var to: Array = segment[1]
+		var along := [float(to[0]) - from[0], float(to[1]) - from[1], float(to[2]) - from[2]]
+		var offset := [float(direction[0]) - from[0], float(direction[1]) - from[1], float(direction[2]) - from[2]]
+		var length_squared: float = along[0] * along[0] + along[1] * along[1] + along[2] * along[2]
+		if length_squared <= 0.0:
+			continue
+		var t := clampf((offset[0] * along[0] + offset[1] * along[1] + offset[2] * along[2]) / length_squared, 0.0, 1.0)
+		var nearest := _unit64([from[0] + along[0] * t, from[1] + along[1] * t, from[2] + along[2] * t])
+		var distance := sqrt(pow(float(direction[0]) - nearest[0], 2) + pow(float(direction[1]) - nearest[1], 2) + pow(float(direction[2]) - nearest[2], 2)) * RADIUS * 1000.0
+		var reach: float = segment[2]
+		if distance >= reach:
+			continue
+		var x := distance / reach
+		deepest = maxf(deepest, float(segment[3]) * (1.0 - x * x * (3.0 - 2.0 * x)))
 	return deepest
 
 ## Metres the rivers (the coarse map's and the datadisk's) carve into the ground in a unit direction.
@@ -890,15 +960,23 @@ func _terrain_lets_rivers_through(direction: Array) -> bool:
 			return String(patch.get("clear_url", "")) == ""
 	return false
 
+## What a landscape patch lets the datadisk carve into its ground, as the server's `patch_carve`: built canals (a `bed_m`)
+## always, its natural rivers only across a plain patch, nothing where the patch has water of its own.
+func _patch_carve_m(direction: Array) -> float:
+	var carve := _disk_river_carve_m(direction, _terrain_lets_rivers_through(direction))
+	if carve > 0.0 and is_finite(_terrain_water_m(direction)):
+		return 0.0
+	return carve
+
 ## The surface of a coarse river's water in metres, or NAN where no channel is carved (under a patch too, except a
-## datadisk's canal across a plain patch).
+## datadisk's river or canal inside one).
 func _river_level_m(direction: Array) -> float:
 	if _river_segments.is_empty() and _disk_segments.is_empty():
 		return NAN
 	if _terrain_covers(direction):
-		if _disk_segments.is_empty() or not _terrain_lets_rivers_through(direction):
+		if _disk_segments.is_empty():
 			return NAN
-		var carve := _disk_river_carve_m(direction)
+		var carve := _patch_carve_m(direction)
 		if carve <= RIVER_LEVEL_M:
 			return NAN
 		return (elevation64(direction) * 1000.0 + carve) - RIVER_LEVEL_M
@@ -918,7 +996,8 @@ func _build_rivers() -> void:
 	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var vertices := 0
 	var ribbons: Array = _river_segments.duplicate()
-	ribbons.append_array(_disk_segments)
+	# A built canal of a few metres is seen from the detail disk alone.
+	ribbons.append_array(_disk_segments.filter(func(segment: Array) -> bool: return not segment[4]))
 	for ribbon_index in ribbons.size():
 		var segment: Array = ribbons[ribbon_index]
 		var start := Vector3(segment[0][0], segment[0][1], segment[0][2])
@@ -958,16 +1037,22 @@ func _build_rivers() -> void:
 	_rivers_material = ShaderMaterial.new()
 	_rivers_material.shader = preload("res://scripts/river_ribbon.gdshader")
 	rivers.material_override = _rivers_material
+	# A rebuild while the detail disk stands (the patches changed) must keep giving way to it.
+	var shown: Variant = land_material.get_shader_parameter("detail_direction")
+	if shown != null:
+		_rivers_material.set_shader_parameter("detail_direction", shown)
+		_rivers_material.set_shader_parameter("detail_discard", land_material.get_shader_parameter("detail_discard"))
 	add_child(rivers)
 
-## The visible parts of a river segment as [from, to] fractions: a datadisk river is cut where a
-## landscape patch with a clearing mask replaces the ground, exactly at the patch's edge.
+## The visible parts of a river segment as [from, to] fractions, cut exactly at the edges of the landscape
+## patches that replace the ground: every patch for a coarse river (none is carved under it, see
+## `_river_level_m`), only a patch with a clearing mask for a datadisk river.
 func _river_pieces(start: Vector3, end: Vector3, disk: bool) -> Array:
-	if not disk or _terrain_patches.is_empty():
+	if _terrain_patches.is_empty():
 		return [[0.0, 1.0]]
 	var blocked: Array = []
 	for patch: Dictionary in _terrain_patches:
-		if String(patch.get("clear_url", "")) != "":
+		if not disk or String(patch.get("clear_url", "")) != "":
 			var piece := _patch_interval(patch, start, end)
 			if piece[0] < piece[1]:
 				blocked.append(piece)
@@ -1101,19 +1186,19 @@ func show_region(direction: Vector3) -> void:
 ## is fetched as well (the developer flight): the city and its buildings follow the flying camera,
 ## not only the ground. Without it the trees and the people stay those the game streamed around
 ## the character.
-func stream_terrain(direction: Vector3, with_objects := true) -> void:
+func stream_terrain(direction: Vector3, with_objects := true, objects_km := DEV_OBJECTS_KM) -> void:
 	if heightmap.is_empty() or environment.is_empty():
 		return
 	target = direction
 	_build_detail()
 	if with_objects:
-		_stream_objects(direction.normalized())
+		_stream_objects(direction.normalized(), objects_km)
 
-## Fetches the scenery around the flight, at most every `DEV_OBJECTS_KM` of it. A request still in
+## Fetches the scenery around the character or the flight, at most every `objects_km` of it. A request still in
 ## flight for an older place is cancelled: the client judges an answer against the region it now
 ## stands in, so a stale answer would only be rejected.
-func _stream_objects(unit: Vector3) -> void:
-	if server_url.is_empty() or not _objects_needed(unit):
+func _stream_objects(unit: Vector3, objects_km: float) -> void:
+	if server_url.is_empty() or not _objects_needed(unit, objects_km):
 		return
 	_streamed_objects = unit
 	if is_instance_valid(_objects_request):
@@ -1121,9 +1206,9 @@ func _stream_objects(unit: Vector3) -> void:
 	_request_objects(unit)
 
 ## Whether the scenery at a direction is worth fetching: the first time, and then only after the
-## flight has left the region of the last fetch by `DEV_OBJECTS_KM`.
-func _objects_needed(unit: Vector3) -> bool:
-	return _streamed_objects == Vector3.ZERO or _streamed_objects.distance_to(unit) * RADIUS >= DEV_OBJECTS_KM
+## last fetch is `objects_km` behind.
+func _objects_needed(unit: Vector3, objects_km := DEV_OBJECTS_KM) -> bool:
+	return _streamed_objects == Vector3.ZERO or _streamed_objects.distance_to(unit) * RADIUS >= objects_km
 
 ## How far the patched detail disk reaches (km). Grows with the largest landscape patch so a
 ## city like Uruk is not cut by a 700 m circle, but stays capped for mesh cost.
@@ -1144,6 +1229,28 @@ func _compute_detail_radius() -> float:
 func _compute_detail_segments(radius_km: float) -> int:
 	var segments := int(round(float(DETAIL_SEGMENTS) * radius_km / DETAIL_RADIUS / 8.0) * 8.0)
 	return clampi(segments, DETAIL_SEGMENTS, DETAIL_SEGMENTS_MAX)
+
+## The share of the uniform spacing the grid has at its centre (1: a uniform grid).
+static func grid_warp(segments: int, radius_km: float) -> float:
+	return clampf(DETAIL_SPACING_M / (2000.0 * radius_km / segments), 0.14, 1.0)
+
+## Where the grid line of `index` lies, in km from the centre of the disk: k*t + (1 - k)*t^3 of the radius.
+static func grid_km(index: float, segments: int, radius_km: float) -> float:
+	var warp := grid_warp(segments, radius_km)
+	var t := index / segments * 2.0 - 1.0
+	return radius_km * (warp * t + (1.0 - warp) * t * t * t)
+
+## The inverse of `grid_km`: the (fractional) index of the grid line at `km` from the centre.
+static func grid_index(km: float, segments: int, radius_km: float) -> float:
+	var warp := grid_warp(segments, radius_km)
+	var y := absf(km) / radius_km
+	var t := y
+	if warp < 1.0:
+		# Both bounds lie above the root, from where Newton's method only descends to it.
+		t = minf(y / warp, pow(y / (1.0 - warp), 1.0 / 3.0))
+		for step in 5:
+			t -= (warp * t + (1.0 - warp) * t * t * t - y) / (warp + 3.0 * (1.0 - warp) * t * t)
+	return (signf(km) * t + 1.0) * 0.5 * segments
 
 ## The point a detail disk is built around: the render origin, or the landing point until the origin is set there.
 func _disk_anchor() -> Array:
@@ -1175,6 +1282,7 @@ func _build_detail() -> void:
 	_detail_generation += 1
 	if target == Vector3.ZERO or heightmap.is_empty() or environment.is_empty():
 		_detail_pending = false
+		_detail_deferred = false
 		_detail_vertices.clear()
 		for child in detail.get_children():
 			detail.remove_child(child)
@@ -1183,6 +1291,12 @@ func _build_detail() -> void:
 		for child in grass.get_children():
 			grass.remove_child(child)
 			child.queue_free()
+		return
+	# While there is no ground yet, it is computed once, after the last patch file: every file that arrived used to
+	# start the computation over, which made the wait longer and the loading bar stand still.
+	_detail_deferred = async_detail and _detail_vertices.is_empty() and (_decoding > 0 or not _terrain_requests.is_empty())
+	if _detail_deferred:
+		_detail_pending = false
 		return
 	_detail_radius = _compute_detail_radius()
 	_detail_segments = _compute_detail_segments(_detail_radius)
@@ -1213,6 +1327,8 @@ func _build_detail() -> void:
 	_detail_grass_total = 0
 	_detail_water_done = 0
 	_detail_water_total = 0
+	_detail_grass_bands = 0
+	_detail_water_bands = 0
 	_detail_parts = _detail_workers()
 	_detail_mutex.unlock()
 	# A task must be waited for once to release it, so finished ones are collected here, not just forgotten.
@@ -1258,8 +1374,8 @@ func _compute_detail(job: Dictionary) -> Dictionary:
 			WorkerThreadPool.wait_for_group_task_completion(water_group)
 			return {"job": job}
 		for column in segments + 1:
-			var horizontal: float = (float(column) / segments * 2.0 - 1.0) * radius_km
-			var vertical: float = (float(row) / segments * 2.0 - 1.0) * radius_km
+			var horizontal := grid_km(column, segments, radius_km)
+			var vertical := grid_km(row, segments, radius_km)
 			var direction: Array = []
 			for axis in 3:
 				direction.append(float(unit[axis]) * RADIUS + float(tangent[axis]) * horizontal + float(forward[axis]) * vertical)
@@ -1300,8 +1416,8 @@ func _compute_detail(job: Dictionary) -> Dictionary:
 	var stride := segments + 1
 	for row in segments:
 		for column in segments:
-			var mid_h: float = ((float(column) + 0.5) / segments * 2.0 - 1.0) * radius_km
-			var mid_v: float = ((float(row) + 0.5) / segments * 2.0 - 1.0) * radius_km
+			var mid_h := grid_km(column + 0.5, segments, radius_km)
+			var mid_v := grid_km(row + 0.5, segments, radius_km)
 			if Vector2(mid_h, mid_v).length() > radius_km:
 				continue
 			var first := row * stride + column
@@ -1346,7 +1462,10 @@ const LUSH_EDGE_M := 500.0
 func _lush_colors(water_levels: PackedFloat32Array, segments: int, radius_km: float) -> PackedColorArray:
 	var stride := segments + 1
 	var count := stride * stride
-	var cell_m := 2.0 * radius_km * 1000.0 / segments
+	var line_m := PackedFloat32Array()
+	line_m.resize(stride)
+	for line in stride:
+		line_m[line] = grid_km(line, segments, radius_km) * 1000.0
 	var far := 1.0e9
 	var steps := PackedFloat32Array()
 	steps.resize(count)
@@ -1362,35 +1481,31 @@ func _lush_colors(water_levels: PackedFloat32Array, segments: int, radius_km: fl
 	if not any_water:
 		colors.fill(Color(0.0, 0.0, 0.0, 1.0))
 		return colors
-	var diagonal := 1.4142
-	for row in stride:
-		for column in stride:
-			var index := row * stride + column
-			var best := steps[index]
-			if column > 0:
-				best = minf(best, steps[index - 1] + 1.0)
-			if row > 0:
-				best = minf(best, steps[index - stride] + 1.0)
-				if column > 0:
-					best = minf(best, steps[index - stride - 1] + diagonal)
-				if column < segments:
-					best = minf(best, steps[index - stride + 1] + diagonal)
-			steps[index] = best
-	for row in range(segments, -1, -1):
-		for column in range(segments, -1, -1):
-			var index := row * stride + column
-			var best := steps[index]
-			if column < segments:
-				best = minf(best, steps[index + 1] + 1.0)
-			if row < segments:
-				best = minf(best, steps[index + stride] + 1.0)
-				if column < segments:
-					best = minf(best, steps[index + stride + 1] + diagonal)
-				if column > 0:
-					best = minf(best, steps[index + stride - 1] + diagonal)
-			steps[index] = best
+	# Two sweeps, forwards and backwards; the steps are metres of this grid's uneven cells.
+	for sweep in [1, -1]:
+		for turn_row in stride:
+			var row: int = turn_row if sweep > 0 else segments - turn_row
+			var behind_row: int = row - sweep
+			var has_row := behind_row >= 0 and behind_row <= segments
+			var deep := absf(line_m[row] - line_m[behind_row]) if has_row else 0.0
+			for turn_column in stride:
+				var column: int = turn_column if sweep > 0 else segments - turn_column
+				var index := row * stride + column
+				var behind: int = column - sweep
+				var wide := absf(line_m[column] - line_m[behind]) if behind >= 0 and behind <= segments else 0.0
+				var best := steps[index]
+				if wide > 0.0:
+					best = minf(best, steps[row * stride + behind] + wide)
+				if has_row:
+					best = minf(best, steps[behind_row * stride + column] + deep)
+					if wide > 0.0:
+						best = minf(best, steps[behind_row * stride + behind] + Vector2(wide, deep).length())
+					var ahead: int = column + sweep
+					if ahead >= 0 and ahead <= segments:
+						best = minf(best, steps[behind_row * stride + ahead] + Vector2(absf(line_m[ahead] - line_m[column]), deep).length())
+				steps[index] = best
 	for index in count:
-		var metres: float = steps[index] * cell_m
+		var metres := steps[index]
 		colors[index] = Color(1.0 - smoothstep(LUSH_FULL_M, LUSH_EDGE_M, metres), 0.0, 0.0, 1.0)
 	return colors
 
@@ -1488,8 +1603,8 @@ func ground_position64(coordinates_metres: Array) -> Vector3:
 	if denominator <= 0:
 		return point
 	var segments := _shown_segments
-	var column := int(floor((up.dot(tangent) * RADIUS / denominator / _shown_radius + 1.0) * 0.5 * segments))
-	var row := int(floor((up.dot(forward) * RADIUS / denominator / _shown_radius + 1.0) * 0.5 * segments))
+	var column := int(floor(grid_index(up.dot(tangent) * RADIUS / denominator, segments, _shown_radius)))
+	var row := int(floor(grid_index(up.dot(forward) * RADIUS / denominator, segments, _shown_radius)))
 	for sample_row in range(maxi(0, row - 1), mini(segments, row + 2)):
 		for sample_column in range(maxi(0, column - 1), mini(segments, column + 2)):
 			var first := sample_row * (segments + 1) + sample_column
@@ -2342,6 +2457,9 @@ func _terrain_fetch(url: String) -> void:
 	request.timeout = 15.0
 	request.max_redirects = 0
 	request.body_size_limit = 4 << 20
+	if _terrain_requests.is_empty() and _decoding == 0:
+		_patch_files = 0
+	_patch_files += 1
 	_terrain_requests[url] = request
 	add_child(request)
 	request.request_completed.connect(_terrain_received.bind(url))
@@ -2392,6 +2510,11 @@ func _terrain_received(result: int, code: int, _headers: PackedStringArray, body
 		return
 	# Decoding a raster of a few million samples in GDScript takes seconds: a worker does it and the grid is
 	# applied on the main thread when it is ready, so the picture does not freeze while the client waits.
+	if _decoding == 0:
+		_detail_mutex.lock()
+		_decode_done = 0
+		_decode_total = 0
+		_detail_mutex.unlock()
 	_decoding += 1
 	_decode_tasks.append(WorkerThreadPool.add_task(func() -> void: _terrain_decoded.call_deferred(url, _terrain_decode_png16(body))))
 
@@ -2491,7 +2614,10 @@ func _terrain_decode_png16(body: PackedByteArray) -> Array:
 		return []
 	var rows := PackedByteArray()
 	rows.resize(stride * height)
+	_decode_note(height, 0)
 	for row in height:
+		if row % 64 == 63:
+			_decode_note(0, 64)
 		var filter := raw[row * (stride + 1)]
 		var source := row * (stride + 1) + 1
 		var target := row * stride
@@ -2526,7 +2652,15 @@ func _terrain_decode_png16(body: PackedByteArray) -> Array:
 	grid.resize(width * height)
 	for pixel in width * height:
 		grid[pixel] = float((int(rows[pixel * 2]) << 8 | int(rows[pixel * 2 + 1])) - 32768)
+	_decode_note(0, height % 64)
 	return [width, height, grid]
+
+## Worker: rows of patch rasters found (`total`) and unfiltered (`done`).
+func _decode_note(total: int, done: int) -> void:
+	_detail_mutex.lock()
+	_decode_total += total
+	_decode_done += done
+	_detail_mutex.unlock()
 
 ## The client's local +X and +Z axes of a patch anchor, mirroring the server's `client_axes`
 ## (a Rodrigues turn of the world axes about the axis from +Y to the anchor).
@@ -3983,7 +4117,7 @@ func _swim() -> void:
 
 ## What an object can be harvested for, or an empty dictionary for scenery.
 func _harvest_info(data: Variant) -> Dictionary:
-	if data is Dictionary and data.get("kind") in ["tree", "rock", "logs"] and data.get("tool") is String and (data.get("hits") is int or data.get("hits") is float):
+	if data is Dictionary and data.get("kind") in ["tree", "rock", "logs", "fence"] and data.get("tool") is String and (data.get("hits") is int or data.get("hits") is float):
 		return {"kind": data.kind, "tool": data.tool, "hits": int(data.hits), "bare": data.get("bare") == true}
 	return {}
 
@@ -3998,6 +4132,17 @@ func nearest_harvestable(player_metres: Vector3, reach_m: float) -> Dictionary:
 		var distance := player_metres.distance_to(Vector3(coordinates[0], coordinates[1], coordinates[2]))
 		if distance <= reach_m + float(placement.collision_radius_m) and distance < best_distance:
 			best = placement
+			best_distance = distance
+	# A wooden fence is a prop, not a placement: it is measured from its middle and reaches as far as its ends.
+	for entry: Dictionary in _prop_entries:
+		var harvest := _harvest_info(entry.get("harvest"))
+		if harvest.is_empty():
+			continue
+		var reach := float(entry.get("collision_radius_m", 0.0))
+		var at: Array = entry.position
+		var distance := player_metres.distance_to(Vector3(at[0], at[1], at[2]))
+		if distance <= reach_m + reach and distance < best_distance:
+			best = {"id": entry.id, "coordinates": at, "harvest": harvest, "collision_radius_m": reach}
 			best_distance = distance
 	return best
 

@@ -15,7 +15,7 @@ ifneq ($(strip $(SERVER_URL)),)
 export ISHTARIA_SERVER_URL := $(SERVER_URL)
 endif
 
-.PHONY: run editor test-face test-connection test-history test-gathering test-fauna test-portals test-menu test-achievements test-panels test-walk test-social test-trading test-placed test-pending test-magic test-minimap test-story test-cuneiform test-life-ordinal test-tablet test-about test-quest-indicator test-disk-cover test-story-live test-world-view test-characters test-credentials test-environment test-day-night test-sky-ships test-loading-bar test-asset-packs test-controls test-photo test-uruk-aerial test-uruk-look build build-arm64 build-windows build-macos build-web serve-web build-all help
+.PHONY: run editor test-face test-connection test-history test-gathering test-move test-fauna test-portals test-menu test-achievements test-panels test-walk test-social test-trading test-placed test-pending test-magic test-minimap test-story test-cuneiform test-life-ordinal test-tablet test-about test-quest-indicator test-disk-cover test-story-live test-world-view test-characters test-credentials test-environment test-day-night test-sky-ships test-loading-bar test-asset-packs test-controls test-photo test-uruk-aerial test-uruk-look build build-arm64 build-windows build-macos build-web serve-web build-all help
 
 run:
 	"$(GODOT)" --path "$(CURDIR)" $(GODOT_ARGS)
@@ -201,3 +201,6 @@ help:
 		'make build-windows  Export the Windows x86-64 executable (unsigned)' \
 		'make build-macos  Export the universal macOS app as a zip (unsigned)' \
 		'Overrides: GODOT=godot4 SERVER_URL=http://127.0.0.1:7400 GODOT_ARGS="..."'
+
+test-move:
+	"$(GODOT)" --headless --path "$(CURDIR)" --max-fps 60 --script res://tests/move_channel.gd

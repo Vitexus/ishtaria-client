@@ -2,6 +2,7 @@ extends SceneTree
 ## The loading bar: where its marker sits, what a disk may announce and what the client decodes.
 ## Headless: `make test-loading-bar`.
 
+const PROGRESS := preload("res://scripts/loading_progress.gd")
 const BAR := preload("res://scripts/loading_bar.gd")
 const OVERLAY := preload("res://scripts/loading_overlay.gd")
 var _checks := 0
@@ -9,6 +10,33 @@ var _failures := 0
 
 func _initialize() -> void:
 	_run.call_deferred()
+
+func _check_progress() -> void:
+	var progress: RefCounted = PROGRESS.new()
+	var parts := {"strip": 1.0, "environment": 1.0, "city": 1.0, "character": 1.0, "patches": 1.0, "ground": 0.0}
+	var first: float = progress.advance(parts, 1, 0.1)
+	_check(first > 0.0 and first <= PROGRESS.MAX_RATE * 0.1 + 0.0001, "a jump is glided over")
+	for frame in 100:
+		progress.advance(parts, 1, 0.1)
+	var waiting: float = progress.value
+	_check(progress.advance(parts, 1, 0.1) > waiting, "it creeps while nothing reports")
+	parts.ground = 0.5
+	for frame in 100:
+		progress.advance(parts, 1, 0.1)
+	var before: float = progress.value
+	parts.ground = 0.0
+	progress.advance(parts, 2, 0.1)
+	parts.ground = 0.5
+	for frame in 30:
+		progress.advance(parts, 2, 0.1)
+	_check(progress.value > before + 0.03, "a computation started over still moves the bar")
+	_check(progress.value <= PROGRESS.LIMIT, "it is not full before the wait is over")
+
+	progress = PROGRESS.new()
+	var early := {"strip": 1.0, "environment": 1.0, "city": 0.5, "character": 0.0, "patches": 1.0, "ground": 0.95}
+	for frame in 30:
+		progress.advance(early, 1, 0.1)
+	_check(progress.value < 0.35, "ground computed before the city is here does not count")
 
 func _check(condition: bool, label: String) -> void:
 	_checks += 1
@@ -67,5 +95,6 @@ func _run() -> void:
 	_check(OVERLAY.marker_path("nope") == "" and OVERLAY.marker_path([]) == "", "no disks, no marker")
 	_check(OVERLAY.decode(PackedByteArray([1, 2, 3])) == null, "garbage is not a picture")
 	_check(OVERLAY.decode(image.save_png_to_buffer()) != null, "a png decodes")
+	_check_progress()
 	print("loading bar: %d checks, %d failures" % [_checks, _failures])
 	quit(1 if _failures > 0 else 0)

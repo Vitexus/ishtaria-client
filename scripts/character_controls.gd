@@ -655,11 +655,30 @@ func _ground_avatar(surface: Node) -> void:
 		avatar.position += up * (RADIUS + level - draft - radius_m / 1000.0)
 	elif surface.has_method("ground_position64"):
 		avatar.position = surface.ground_position64(absolute)
+		_stand_on_deck(surface, absolute)
 	else:
 		var radius := sqrt(float(absolute[0]) * absolute[0] + float(absolute[1]) * absolute[1] + float(absolute[2]) * absolute[2])
 		var up := Vector3(absolute[0] / radius, absolute[1] / radius, absolute[2] / radius)
 		var height: float = surface.elevation64(absolute) if surface.has_method("elevation64") else surface.elevation(up)
 		avatar.position += up * (RADIUS + height - radius / 1000.0)
+
+## How far above the drawn ground the server must hold the character for the client to believe it stands on something
+## the ground does not show: the deck of a bridge over a canal.
+const DECK_LIFT_M := 0.35
+
+## Raises the grounded avatar back to the server's height on a deck (`_position_target` is what the server said).
+func _stand_on_deck(surface: Node, grounded_from: Array) -> void:
+	if not surface.has_method("elevation64"):
+		return
+	var target: Array = []
+	for axis in 3:
+		target.append(float(_anchor_metres[axis]) + float(_position_target[axis]) * 1000.0)
+	var target_radius := sqrt(float(target[0]) * target[0] + float(target[1]) * target[1] + float(target[2]) * target[2])
+	if target_radius <= 0.0 or (target_radius / 1000.0 - RADIUS - surface.elevation64(target)) * 1000.0 <= DECK_LIFT_M:
+		return
+	var radius := sqrt(float(grounded_from[0]) * grounded_from[0] + float(grounded_from[1]) * grounded_from[1] + float(grounded_from[2]) * grounded_from[2])
+	for axis in 3:
+		avatar.position[axis] = (float(grounded_from[axis]) / radius * target_radius - float(_anchor_metres[axis])) / 1000.0
 
 ## Plays a death clip once. Prefer a variant matching `cause` (`fall`, `creature`, …).
 func play_death(cause := "") -> void:

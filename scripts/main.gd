@@ -94,7 +94,7 @@ var _system_messages: CanvasLayer
 var _disk_cover: CanvasLayer
 var _loading: CanvasLayer
 ## The furthest the loading bar has got in this approach: a detail disk that is built again must not pull it back.
-var _loading_peak := 0.0
+var _loading_progress := preload("res://scripts/loading_progress.gd").new()
 var _session: Node
 var _creator: CanvasLayer
 ## The model a story datadisk draws for its players, fetched when the world announces it.
@@ -1494,25 +1494,21 @@ func _on_world_received(result: int, response_code: int, _headers: PackedStringA
 	if _startup_pending and _player_profile.is_empty():
 		_open_player()
 
-## The camera has arrived above the landing site and waits for the world: the bar shows how many of the five things
-## it needs are there (terrain strip, environment, scenery, avatar, the local ground); the strip counts by the bytes
-## already received and the ground by the rows of it computed.
+## The camera has arrived above the landing site and waits for the world: the bar shows how far the things it needs
+## are (terrain strip, environment, scenery, avatar, landscape patches, the local ground), weighted by the time each
+## takes (`loading_progress.gd`); the strip counts by the bytes already received.
 func _show_loading_progress() -> void:
 	var strip := 0.0
 	if _terrain_loaded:
 		strip = 1.0
 	elif is_instance_valid(_terrain_request) and _terrain_request.get_body_size() > 0:
 		strip = float(_terrain_request.get_downloaded_bytes()) / float(_terrain_request.get_body_size())
-	var done := strip
-	done += 1.0 if not _environment.environment.is_empty() else 0.0
-	done += 1.0 if _environment.objects_loaded else 0.9 * _environment.art_fraction()
-	done += 1.0 if is_instance_valid(_controls.avatar) else 0.0
-	done += _environment.detail_fraction()
+	var ready: bool = not _environment.environment.is_empty()
 	# The phase the bar waits on, said in the caption: the first thing still missing.
 	var step := ""
 	if strip < 1.0:
 		step = "terrain"
-	elif _environment.environment.is_empty():
+	elif not ready:
 		step = "environment"
 	elif not _environment.objects_loaded:
 		step = "city"
@@ -1522,11 +1518,18 @@ func _show_loading_progress() -> void:
 		step = "character"
 	_loading.show_step(step)
 	# From the moment the planet is drawn until the world is ready; when that is quick, the bar only runs through.
-	if done >= 5.0 - 0.0001 and _environment.objects_loaded and not _environment.is_detail_pending():
+	if step.is_empty():
 		_loading.finish()
-	else:
-		_loading_peak = maxf(_loading_peak, minf(done, 4.99) / 5.0)
-		_loading.show_progress(_loading_peak)
+		return
+	var parts := {
+		"strip": strip,
+		"environment": 1.0 if ready else 0.0,
+		"city": 1.0 if _environment.objects_loaded else 0.9 * _environment.art_fraction(),
+		"character": 1.0 if is_instance_valid(_controls.avatar) else 0.0,
+		"patches": _environment.patch_fraction() if _environment.objects_loaded else 0.0,
+		"ground": _environment.detail_fraction() if ready else 0.0,
+	}
+	_loading.show_progress(_loading_progress.advance(parts, _environment.detail_generation(), get_process_delta_time()))
 
 ## The model of the players arrived (or was withdrawn): everything that draws one is drawn again.
 func _on_player_model_changed() -> void:
@@ -1714,7 +1717,7 @@ func _start_approach(position: Variant) -> bool:
 	_approach_up = _camera.basis.y
 	_approach_rotation = Quaternion(_approach_start.normalized(), _surface_direction)
 	_approach_elapsed = 0.0
-	_loading_peak = 0.0
+	_loading_progress.reset()
 	_loading.begin()
 	_settle_elapsed = -1.0
 	_landing_prologue = true
@@ -2541,6 +2544,8 @@ func _update_prompt() -> void:
 				text = tr("E: Fell tree")
 			elif target.harvest.kind == "logs":
 				text = tr("E: Take logs")
+			elif target.harvest.kind == "fence":
+				text = tr("E: Chop down fence")
 			elif target.harvest.kind == "rock" and _mines_by_hand(target):
 				text = tr("E: Mine by hand")
 			elif target.harvest.kind == "rock" and not _hand_is_pickaxe():
@@ -2723,7 +2728,7 @@ func _on_vehicle_moved(position: Array) -> void:
 	_remember_position({"x": position[0], "y": position[1], "z": position[2]})
 	_surface_direction = _controls.direction
 	if _environment.target.distance_to(_surface_direction) * PLANET_RADIUS > 0.10:
-		_environment.stream_terrain(_surface_direction)
+		_environment.stream_terrain(_surface_direction, true, _environment.WALK_OBJECTS_KM)
 
 func _on_swimming_changed(swimming: bool) -> void:
 	_controls.set_swimming(swimming)
@@ -2740,7 +2745,7 @@ func _on_player_position(position: Dictionary, moving: bool, sitting: bool = fal
 	if _controls.active and _controls.apply_position(position, moving):
 		_surface_direction = _controls.direction
 		if _environment.target.distance_to(_surface_direction) * PLANET_RADIUS > 0.10:
-			_environment.stream_terrain(_surface_direction)
+			_environment.stream_terrain(_surface_direction, true, _environment.WALK_OBJECTS_KM)
 
 ## The last second of the landing: the camera flies from the overview straight above the player (where the descent ended) to the
 ## view behind them, eased at both ends, and the controls start when it arrives. The pose it flies to is the one the controls give
