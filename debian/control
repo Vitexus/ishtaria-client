@@ -2,7 +2,7 @@ Source: ishtaria-client
 Section: games
 Priority: optional
 Maintainer: Vítězslav Dvořák <cybervitexus@gmail.com>
-Build-Depends: debhelper-compat (= 13), godot4 (>= 4.8), godot4-export-templates (>= 4.8)
+Build-Depends: debhelper-compat (= 13), godot4 (>= 4.8), godot4-export-templates (>= 4.8), python3
 Standards-Version: 4.7.0
 Homepage: https://git.vitexsoftware.com/Ishtaria/ishtaria-client
 Rules-Requires-Root: no

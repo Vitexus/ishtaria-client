@@ -22,6 +22,26 @@ String[] distributions = [
 
 String vendor = 'vitexsoftware'
 
+// repo.vitexsoftware.com answers 403 while RebulidDEBRepoByAnsible rebuilds it.
+// buildBlocker only delays the start of this job, so a rebuild that starts later
+// can still hit a running build: retry the apt steps instead of failing.
+def aptRetry(String command) {
+    withEnv(["APT_RETRY_CMD=${command}"]) {
+        sh '''
+            attempt=1
+            until sh -c "$APT_RETRY_CMD"; do
+                if [ "$attempt" -ge 10 ]; then
+                    echo "apt step still failing after $attempt attempts" >&2
+                    exit 100
+                fi
+                echo "apt step failed (attempt $attempt), retrying in 60 s"
+                attempt=$((attempt + 1))
+                sleep 60
+            done
+        '''
+    }
+}
+
 // --- Node-local workspace isolation ---------------------------------------
 // /var/lib/jenkins/workspace is ONE shared NFS4 export from the controller,
 // mounted at the same path on every agent, and Jenkins computes its @N
@@ -269,7 +289,7 @@ architectures.each { arch ->
                                     withEnv(["BUILDVER=${buildVer}"]) {
                                         sh 'dch -b -v "$BUILDVER" "$BUILD_TAG"'
                                     }
-                                    sh 'sudo apt-get update --allow-releaseinfo-change'
+                                    aptRetry('sudo apt-get update --allow-releaseinfo-change -o APT::Update::Error-Mode=any')
                                     sh 'sudo rm -rf debian/$(dpkg-parsechangelog --show-field Source)/ debian/.debhelper/ debian/tmp/'
                                     sh '''
                                         export DH_INTERNAL_BUILDDIR="/tmp/debhelper-build-''' + uniqueBuildId + '''"
@@ -302,7 +322,7 @@ architectures.each { arch ->
                                     withEnv(["LB_OUT=${t.out}"]) {
                                         sh 'cd "$LB_OUT" ; dpkg-scanpackages . /dev/null > Packages; gzip -9c Packages > Packages.gz'
                                         sh 'echo "deb [trusted=yes] file://$LB_OUT/ ./" | sudo tee /etc/apt/sources.list.d/local.list'
-                                        sh 'sudo apt-get update --allow-releaseinfo-change'
+                                        aptRetry('sudo apt-get update --allow-releaseinfo-change -o APT::Update::Error-Mode=any')
                                         sh 'echo "INSTALATION"'
 
                                         // Architecture: all DKMS package — install all produced .debs.
@@ -318,7 +338,7 @@ architectures.each { arch ->
                                                     }
                                                     withEnv(["PKG=${pkgName}"]) {
                                                         sh 'echo "Installing $PKG on $(lsb_release -sc) ($(dpkg --print-architecture))"'
-                                                        sh 'sudo DEBIAN_FRONTEND=noninteractive apt-get -y install "$PKG"'
+                                                        aptRetry('sudo DEBIAN_FRONTEND=noninteractive apt-get -y install "$PKG"')
                                                     }
                                                 }
                                             }
